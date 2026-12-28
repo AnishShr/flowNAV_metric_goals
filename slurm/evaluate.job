@@ -1,0 +1,17 @@
+#!/bin/bash
+# Compare the two trained models and a straight line on the test drives.
+# Start it from the repository folder: sbatch slurm/evaluate.job
+#SBATCH --job-name=flownav-evaluate
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:a100-80g:1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=64G
+#SBATCH --time=01:00:00
+#SBATCH --output=slurm/logs/%x_%j.out
+
+module load miniconda3/25.5.1
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate flownav_metric
+set -eo pipefail
+
+python metric_goals.py evaluate all --config config.yaml slurm/rocket.yaml

@@ -54,13 +54,15 @@ GoStanford is always complete (0.8 GB).
 This runs four steps for each dataset. Each can also be run alone, for one dataset or for `all`:
 
     python metric_goals.py fetch   recon    # download -> data/raw
-    python metric_goals.py process recon    # -> data/processed: 0.jpg ... + traj_data.pkl per trajectory
+    python metric_goals.py process recon    # -> data/processed: images.zip + traj_data.pkl per trajectory
     python metric_goals.py relabel recon    # -> data/labels: one .npz per trajectory
     python metric_goals.py audit   recon    # checks poses and labels, saves data/figures/recon/audit.png
 
 - Start long downloads inside `tmux`. `fetch` survives dropped connections. If it is stopped, run it again: finished
   files are kept, but RECON is one archive and is read from its start again.
 - After changing anything under `labels` or a `min_goal_m`, only `relabel` is needed.
+- The images of a trajectory are in one zip, because clusters limit the number of files. Folders in NoMaD's layout
+  (`0.jpg`, `1.jpg`, ...) work too.
 - `data/raw` can be deleted once `process` is done.
 - In the audit, "motion minus yaw" must be close to 0: a wrong yaw rotates every goal.
 
@@ -77,36 +79,62 @@ Add `--save` on a machine without a screen: PNG files go to `data/figures/recon`
     python metric_goals.py train unet
     python metric_goals.py train decoder
 
-- Results go to `runs/<run>/<model>/`: `model.pt` (for use), `latest.pt` (to continue) and `log.csv`.
+- The weights go to `runs/<run>/<model>/`: `model.pt` (for use) and `latest.pt` (to continue).
 - **Stopped?** Run the same command again: it continues after the last finished epoch.
 - **New experiment?** Change `train: run` in `config.yaml`. A run with other settings is never overwritten.
 - **GPU memory:** `batch_size: 512` needs about 35 GB (extrapolated; 64 needs 4.4 GB). If you lower it, use the same
   value for both models. The Depth Anything V2 weights (99 MB) are downloaded at the first start.
 
-### On a cluster
+### Summary of every epoch, and training curves
 
-Do step 1 and `prepare all` where there is internet. Compute nodes often have none, so also get the depth weights there:
+Rewritten after every epoch, so you can watch them during training:
 
-    python -c "import yaml, train; train.depth_weights(yaml.safe_load(open('config.yaml')))"
+    results/<run>/
+      unet/      summary.md  summary.csv  training_curve.png
+      decoder/   summary.md  summary.csv  training_curve.png
+      training_curves.png      both models in the same plots
+      comparison/              written by step 6
 
-Then one job per model. For Slurm, saved as `train.sh` and started with `sbatch train.sh unet` and
-`sbatch train.sh decoder` (partition, GPU name and time depend on your cluster):
+- **Flow loss** is what is trained. If it keeps falling on the training drives but rises on the test drives, the model
+  memorises. The test value can be the lower one at first: it uses the averaged weights after the epoch, without dropout.
+- **Waypoint error** is the distance in metres to the driven waypoints, on `validation_samples` test frames per dataset.
+- `model.pt` is always the last epoch. The lowest error in the table is marked only for information.
 
-```bash
-#!/bin/bash
-#SBATCH --job-name=flownav
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=9        # loader.num_workers + 1
-#SBATCH --mem=64G
-#SBATCH --time=2-00:00:00        # if it runs out, submit again: training continues
-source "$(conda info --base)/etc/profile.d/conda.sh"
-conda activate flownav_metric
-python metric_goals.py train "$1"
-```
+### On the Rocket cluster (University of Tartu)
 
-The data is a very large number of small JPEG files. If loading is slow on the shared file system, copy `data/processed` and
-`data/labels` to the node's local disk first and point `root` there.
+The [HPC docs](https://docs.hpc.ut.ee/public/) require that all work goes through Slurm; the login node is only for the
+queue and for moving data. `slurm/` has one job file per step. They use `config.yaml` with the few changes in
+`slurm/rocket.yaml` (the full data, 14 loading processes, run name).
+
+    ssh <username>@rocket.hpc.ut.ee                 # from the university network or its VPN
+    git clone https://github.com/AnishShr/flowNAV_metric_goals.git
+    cd flowNAV_metric_goals
+    module load miniconda3/25.5.1
+    conda env create -f environment.yml
+
+    sbatch slurm/check.job                          # read its log before you go on
+    sbatch slurm/prepare.job                        # one task per dataset; then look at data/figures/*/audit.png
+    sbatch slurm/train.job                          # both models side by side
+    sbatch --dependency=afterok:<id of the training job> slurm/evaluate.job
+
+- **Watch:** `squeue -u $USER`, the logs in `slurm/logs/`, and `results/rocket_seed0/<model>/summary.md`.
+- **Mail when a job ends:** `sbatch --mail-type=END,FAIL --mail-user=<address> slurm/train.job`
+- **Time limit reached?** Submit the same job again. Training continues after its last finished epoch.
+- **Get the results,** from your own computer:
+  `rsync -av <username>@rocket.hpc.ut.ee:flowNAV_metric_goals/results/ results/`
+- **Space:** check `myquota`. `data/raw` (about 94 GB) can be deleted once the audits look right.
+
+`check.job` prints the GPU and driver, tries every download, and trains both models for a few steps at the full batch
+size. If something fails there:
+
+| Problem | Do this |
+|---|---|
+| a download fails | the compute nodes have no internet: run `python metric_goals.py fetch all --config config.yaml slurm/rocket.yaml` on the login node inside `screen`, then `prepare.job` |
+| `PyTorch sees no GPU` | the driver is too old for CUDA 13: install the CUDA 12.6 build, see step 1 |
+| the job waits very long | another GPU: `sbatch --gres=gpu:h200-141g:1 slurm/train.job` (`squeue --start -u $USER` shows the expected start) |
+| `conda env create` is killed | the login node has 6 GB of memory: run it in `srun -p main --mem=16G -c 4 -t 01:00:00 --pty bash` |
+
+Rocket's V100 GPUs (`tesla`) do not work: too little memory, and this PyTorch build does not support them.
 
 ## 6. Compare them on test drives
 
@@ -114,7 +142,7 @@ The data is a very large number of small JPEG files. If loading is slow on the s
 
 Both models and a straight line to the goal answer for the same held-out frames. It prints a table per dataset, for all
 frames and for the *turning* ones, where the driver did not head straight for the goal, and saves `results.csv` and
-figures in `runs/<run>/comparison/`.
+figures in `results/<run>/comparison/`.
 
 | Column | Meaning |
 |---|---|
@@ -180,10 +208,11 @@ FlowNav also trains on SCAND and TartanDrive, which are not supported here yet.
 | `config.yaml` | every parameter |
 | `metric_goals.py` | the commands |
 | `labels.py` | the relabeling itself |
-| `figures.py` | the viewer and the audit figure |
+| `figures.py` | the viewer, the audit figure and the training curves |
 | `loader.py` | PyTorch datasets, split and loaders |
 | `models.py` | the shared encoder and the two waypoint generators |
-| `train.py` | training |
+| `train.py` | training, its summaries, and `check` |
 | `evaluate.py` | the comparison |
+| `slurm/` | jobs and settings for the Rocket cluster |
 
 `models.py` is adapted from FlowNav (MIT License, Copyright (c) 2025 UTN Artifical Intelligence and Robotics Lab, see `LICENSE-FlowNav`).

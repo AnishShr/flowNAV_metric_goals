@@ -1,9 +1,12 @@
-"""The before/after viewer and the audit figure."""
+"""The before/after viewer, the audit figure and the training curves."""
 from datetime import datetime
+from uuid import uuid4
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.image import imread
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.ticker import MaxNLocator
 from PIL import Image
 from tqdm import tqdm
 
@@ -11,6 +14,7 @@ import labels as L
 
 INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e1e0d9"
 PATH, WAYPOINTS, GOAL = "#8a8984", "#2a78d6", "#eb6834"     # grey, blue, orange
+MODELS = {"unet": "#257de0", "decoder": "#00b894"}
 
 
 def _axes(ax, xlabel, ylabel):
@@ -44,14 +48,16 @@ def draw(fig, ds, config, traj, i):
     low, high = lab["goal_range_m"]
     after.suptitle(f"After: metric goal in the robot frame (goals drawn from {low:g} to {high:g} m)", x=0.02, ha="left", color=INK, weight="bold")
 
-    when, light = ds.recorded_at(traj), brightness(ds.processed / traj / f"{t}.jpg")
+    now, there = ds.images(traj, [t, goal_t])
+    when, light = ds.recorded_at(traj), brightness(now)
+    now, there = Image.open(now), Image.open(there)
     before.text(0.98, 0.97, (f"{when:%d %b %Y, %H:%M}   " if when else "") + f"image brightness {light:.0f} / 255",
              ha="right", va="top", fontsize=10, color=MUTED)
 
     now_ax, goal_ax, world = before.subplots(1, 3)
-    for ax, frame, title in ((now_ax, t, f"Current image (frame {t})"),
-                             (goal_ax, goal_t, f"Goal image (frame {goal_t})")):
-        ax.imshow(imread(ds.processed / traj / f"{frame}.jpg"))
+    for ax, picture, title in ((now_ax, now, f"Current image (frame {t})"),
+                               (goal_ax, there, f"Goal image (frame {goal_t})")):
+        ax.imshow(picture)
         ax.set_title(title, fontsize=10, color=INK)
         ax.axis("off")
 
@@ -66,7 +72,7 @@ def draw(fig, ds, config, traj, i):
     world.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.02, 1), frameon=False)
 
     image, text, local = after.subplots(1, 3)
-    image.imshow(imread(ds.processed / traj / f"{t}.jpg"))
+    image.imshow(now)
     image.set_title(f"Current image (frame {t})", fontsize=10, color=INK)
     image.axis("off")
 
@@ -106,11 +112,11 @@ def draw(fig, ds, config, traj, i):
         part.subplots_adjust(left=0.03, right=0.84, bottom=0.16, top=0.84, wspace=0.25)
 
 
-def brightness(path):
+def brightness(file):
     """Mean grey level, 0-255."""
-    with Image.open(path) as image:
-        image.draft("L", (80, 60))                         # decode small: much faster
-        return float(np.asarray(image.convert("L")).mean())
+    image = Image.open(file)
+    image.draft("L", (80, 60))                             # decode small: much faster
+    return float(np.asarray(image.convert("L")).mean())
 
 
 def varied_samples(ds, config):
@@ -128,7 +134,7 @@ def varied_samples(ds, config):
         for i in rng.choice(len(lab["t"]), min(3, len(lab["t"])), replace=False):
             goal = lab["goal"][i]
             jobs.append((str(traj), int(i)))
-            rows.append([day, hour, brightness(ds.processed / traj / f"{lab['t'][i]}.jpg"),
+            rows.append([day, hour, brightness(*ds.images(traj, [lab["t"][i]])),
                          np.log(np.hypot(*goal)), np.clip(np.arctan2(goal[1], goal[0]), -np.pi / 2, np.pi / 2)])
     x = np.array(rows, float)
     x = (x - x.min(axis=0)) / np.maximum(np.ptp(x, axis=0), 1e-9)
@@ -262,3 +268,37 @@ def audit(ds, config, args):
     print(f"  figure               {out}")
     if not args.save:
         plt.show()
+
+
+def curves(path, histories):
+    """Training curves. `histories`: {model: [one dict per epoch]}, all drawn into the same panels."""
+    errors = list(dict.fromkeys(key for rows in histories.values() for key in rows[0] if key.startswith("error_m_")))
+    columns = max(3, len(errors))
+    fig = Figure(figsize=(4 * columns, 7), layout="constrained")
+    top, bottom = fig.subplots(2, columns)
+    panels = [(top[0], "Flow loss", "Loss", [("flow_loss_train", "-"), ("flow_loss_test", "--")]),
+              (top[1], "Distance loss (training)", "Loss", [("distance_loss_train", "-")]),
+              (top[2], "Learning rate", "Learning rate", [("learning_rate", "-")])]
+    panels += [(ax, f"Waypoint error on test drives: {key.removeprefix('error_m_')}", "Metres", [(key, "-")])
+               for ax, key in zip(bottom, errors)]
+    for ax in {*top, *bottom} - {panel[0] for panel in panels}:
+        ax.axis("off")
+    for ax, title, ylabel, lines in panels:
+        same = lines[0][0] == "learning_rate"               # one line is enough for what both models share
+        for model, rows in ([max(histories.items(), key=lambda item: len(item[1]))] if same else histories.items()):
+            for key, style in lines:
+                points = [(row["epoch"], row[key]) for row in rows if key in row]
+                if points:
+                    ax.plot(*zip(*points), style, color=MUTED if same else MODELS[model], lw=2, marker="o", ms=4,
+                            mfc="white" if style == "--" else None)
+        ax.set_title(title, loc="left", fontsize=11, color=INK)
+        _axes(ax, "Epoch", ylabel)
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
+    top[0].legend([Line2D([], [], color=MUTED, lw=2, ls=ls, marker="o", ms=4, mfc=fill)
+                   for ls, fill in (("-", MUTED), ("--", "white"))], ["training", "test drives"],
+                  fontsize=9, frameon=False, handlelength=4)
+    fig.legend([Line2D([], [], color=MODELS[model], lw=2, marker="o", ms=4) for model in histories], list(histories),
+               loc="outside upper right", ncols=len(histories), frameon=False)
+    part = path.with_name(f".{uuid4().hex}.png")           # both trainings may draw the same file at once
+    fig.savefig(part, dpi=110)
+    part.rename(path)

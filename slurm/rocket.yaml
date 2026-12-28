@@ -1,0 +1,6 @@
+# What differs from config.yaml on the Rocket cluster: the full data, and more CPUs.
+labels: {goals_per_frame: 5}
+loader: {num_workers: 14}              # the training job has 16 CPUs
+train: {run: rocket_seed0}             # change it for every new experiment
+datasets:
+  sacson: {bags_per_folder: -1}        # recon is complete already in config.yaml

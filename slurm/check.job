@@ -1,0 +1,19 @@
+#!/bin/bash
+# Before anything long: GPU, driver, internet, and both models at the full batch size on random images.
+# Start it from the repository folder: sbatch slurm/check.job
+#SBATCH --job-name=flownav-check
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:a100-80g:1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=64G
+#SBATCH --time=00:30:00
+#SBATCH --output=slurm/logs/%x_%j.out
+
+module load miniconda3/25.5.1
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate flownav_metric
+set -eo pipefail
+
+nvidia-smi
+df -h /tmp
+python metric_goals.py check all --config config.yaml slurm/rocket.yaml

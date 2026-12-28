@@ -33,7 +33,8 @@ model:                     # shared by both models unless noted; values from Flo
   decoder: {layers: 4, heads: 4}                                  # model `decoder` only
 
 train:                     # the same for both models
-  output: runs             # -> runs/<run>/unet and runs/<run>/decoder; relative to this repository, or absolute
+  output: runs             # weights -> runs/<run>/unet and runs/<run>/decoder; relative to this repository, or absolute
+  results: results         # -> results/<run>/: summary of every epoch, training curves, comparison
   run: first               # change it for every new experiment
   epochs: 30
   lr: 1.0e-4

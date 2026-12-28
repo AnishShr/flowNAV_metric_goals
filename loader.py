@@ -70,8 +70,8 @@ class MetricGoalDataset(TorchDataset):
     def __len__(self):
         return len(self.first)
 
-    def image(self, traj, t):
-        with Image.open(self.ds.processed / traj / f"{t}.jpg") as image:
+    def image(self, file):
+        with Image.open(file) as image:
             w, h = image.size
             # FlowNav's preprocessing: centre crop to 4:3, then resize
             size = (h, int(h * 4 / 3)) if w > h else (int(w * 3 / 4), w)
@@ -83,7 +83,7 @@ class MetricGoalDataset(TorchDataset):
             row += int(torch.randint(int(self.count[i]), ()))      # torch's generator differs in every worker
         traj, t = self.names[self.owner[i]], int(self.rows["t"][row])
         past = range(t - self.context * self.spacing, t + 1, self.spacing)
-        return (torch.cat([self.image(traj, p) for p in past]),
+        return (torch.cat([self.image(file) for file in self.ds.images(traj, past)]),
                 torch.from_numpy(self.rows["goal"][row] / self.scale),
                 torch.from_numpy(self.rows["waypoints"][row] / self.scale),
                 torch.tensor(np.log1p(self.rows["k"][row]), dtype=torch.float32))

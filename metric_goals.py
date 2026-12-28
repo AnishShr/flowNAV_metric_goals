@@ -4,19 +4,23 @@
   metric_goals.py prepare all       fetch, process, relabel and audit --save, for every dataset in loader.datasets
 
   metric_goals.py fetch   recon     stream the first trajectories of the archive into raw/
-  metric_goals.py process recon     raw/ -> processed/ (NoMaD layout: 0.jpg ... + traj_data.pkl)
+  metric_goals.py process recon     raw/ -> processed/<trajectory>/images.zip + traj_data.pkl
   metric_goals.py relabel recon     processed/ -> labels/<trajectory>.npz (the originals are never changed)
   metric_goals.py audit   recon     pose and label checks, printed and saved as a figure
   metric_goals.py view    recon     before/after window (--save: PNG files instead)
   metric_goals.py view    recon --varied     samples from different days, light and goals
 
+  metric_goals.py check    all      GPU, internet, and speed and memory of training on random images
   metric_goals.py loader   all      build the training loaders and time a few batches
   metric_goals.py train    unet     metric goal + FlowNav's U-Net; run it again to continue a stopped training
   metric_goals.py train    decoder  metric goal + LiMo-style waypoint decoder
   metric_goals.py evaluate all      straight line, unet and decoder on the same test frames
+
+  --config config.yaml slurm/rocket.yaml     the values in later files replace those in earlier ones
 """
 import argparse
 import html
+import io
 import pickle
 import re
 import shutil
@@ -69,6 +73,15 @@ class Dataset:
             data = PoseUnpickler(f).load()
         return np.asarray(data["position"], float)[:, :2], np.asarray(data["yaw"], float).reshape(-1)
 
+    def images(self, traj, frames):
+        """The JPEG files of these frames, from images.zip or, as in NoMaD's layout, from <frame>.jpg."""
+        folder = self.processed / traj
+        try:
+            with zipfile.ZipFile(folder / "images.zip") as z:
+                return [io.BytesIO(z.read(f"{t}.jpg")) for t in frames]
+        except FileNotFoundError:
+            return [io.BytesIO((folder / f"{t}.jpg").read_bytes()) for t in frames]
+
     def recorded_at(self, traj):
         """Local date and time: from a RECON-style name or the recorded stamps, else None."""
         if found := re.search(r"(\d{4})-(\d\d)-(\d\d)-(\d\d)-(\d\d)-(\d\d)", traj):
@@ -88,6 +101,20 @@ class Dataset:
     def load_labels(self, traj):
         with np.load(self.labels / f"{traj}.npz") as f:
             return dict(f)
+
+
+def write_trajectory(out, images, data):
+    """One zip instead of a file per image: a cluster limits the number of files. JPEGs are stored as they are."""
+    out.mkdir(parents=True, exist_ok=True)
+    part = out / "images.part"
+    with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED) as z:
+        for i, jpeg in enumerate(images):
+            z.writestr(f"{i}.jpg", jpeg)
+    part.rename(out / "images.zip")
+    part = out / "traj_data.part"
+    with open(part, "wb") as f:
+        pickle.dump(data, f)
+    part.rename(out / "traj_data.pkl")                     # last: its presence marks a complete trajectory
 
 
 def unsupported(ds, command):
@@ -209,11 +236,8 @@ def process_zip(ds):
                 continue
             if ds.cfg["fix_right_turns"]:
                 position = L.fix_right_turns(position, yaw)
-            out.mkdir(parents=True, exist_ok=True)
-            for i in range(len(position)):
-                (out / f"{i}.jpg").write_bytes(z.read(files[f"{i}.jpg"]))
-            with open(out / "traj_data.pkl", "wb") as f:   # last: marks a complete trajectory
-                pickle.dump({"position": position, "yaw": yaw}, f)
+            write_trajectory(out, (z.read(files[f"{i}.jpg"]) for i in range(len(position))),
+                             {"position": position, "yaw": yaw})
             done += 1
     print(f"{done} of {len(trajectories)} trajectories in {ds.processed}")
 
@@ -291,11 +315,8 @@ def process_sacson_bag(job):
     segments, kept = L.forward_segments(position, yaw), 0
     for n, (a, b) in enumerate(segments):
         out = ds.processed / f"{path.parent.name}_{path.stem}_{n}"          # NoMaD's names
-        out.mkdir(parents=True, exist_ok=True)
-        for i in range(a, b):
-            (out / f"{i - a}.jpg").write_bytes(images[i][2])
-        with open(out / "traj_data.pkl", "wb") as f:
-            pickle.dump({"position": position[a:b], "yaw": yaw[a:b], "time": stamp[a:b]}, f)
+        write_trajectory(out, (image[2] for image in images[a:b]),
+                         {"position": position[a:b], "yaw": yaw[a:b], "time": stamp[a:b]})
         kept += b - a
     return kept, len(images), len(segments), None
 
@@ -341,12 +362,7 @@ def process(ds, config, args):
         if len(images) != len(position) or not (np.isfinite(position).all() and np.isfinite(yaw).all()):
             tqdm.write(f"  skipped {path.name}: missing images or poses")
             continue
-        out.mkdir(parents=True, exist_ok=True)
-        for i, jpeg in enumerate(images):
-            (out / f"{i}.jpg").write_bytes(bytes(jpeg))    # already JPEG: no second compression
-        # Written last: its presence marks a complete trajectory.
-        with open(out / "traj_data.pkl", "wb") as f:
-            pickle.dump({"position": position, "yaw": yaw}, f)
+        write_trajectory(out, map(bytes, images), {"position": position, "yaw": yaw})
         done += 1
     print(f"{done} of {len(files)} trajectories in {ds.processed}")
 
@@ -373,28 +389,46 @@ def relabel(ds, config, args):
         print(f"{len(empty)} trajectories gave none (too short, or the robot moves less than min_goal_m)")
 
 
+def load_config(paths):
+    """The first file has every setting; each later one replaces single values."""
+    def replace(old, new, where):
+        for key, value in new.items():
+            if key not in old:
+                raise SystemExit(f"{where}: there is no setting `{key}` to replace")
+            if isinstance(old[key], dict) and isinstance(value, dict):
+                replace(old[key], value, f"{where}: {key}")
+            else:
+                old[key] = value
+
+    config = yaml.safe_load(paths[0].read_text())
+    for path in paths[1:]:
+        replace(config, yaml.safe_load(path.read_text()) or {}, path)
+    return config
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["prepare", "fetch", "process", "relabel", "audit", "view", "loader",
-                                            "train", "evaluate"])
+    parser.add_argument("command", choices=["prepare", "fetch", "process", "relabel", "audit", "view", "check",
+                                            "loader", "train", "evaluate"])
     parser.add_argument("target", help="a dataset of the config, or all: those in loader.datasets. "
-                                       "For train: unet or decoder")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
+                                       "For train: unet or decoder; for check: those or all")
+    parser.add_argument("--config", type=Path, nargs="+", default=[Path(__file__).with_name("config.yaml")],
+                        help="one or more files; values in later ones replace earlier ones")
     parser.add_argument("--dry-run", action="store_true", help="fetch: only print what would be downloaded")
     parser.add_argument("--save", action="store_true", help="view, audit: write PNG files, open no window")
     parser.add_argument("--varied", action="store_true", help="view: samples that differ as much as possible")
     parser.add_argument("--trajectory", help="view: start at this trajectory")
     args = parser.parse_args()
-    config = yaml.safe_load(args.config.read_text())
+    config = load_config(args.config)
     if args.command == "loader":
         import loader
         return loader.check(config, args.target)
-    if args.command == "train":
+    if args.command in ("train", "check"):
         import models
         import train
-        if args.target not in models.GENERATORS:
-            raise SystemExit(f"train one of: {', '.join(models.GENERATORS)}")
-        return train.train(config, args.target)
+        if args.target not in models.GENERATORS and (args.command, args.target) != ("check", "all"):
+            raise SystemExit(f"{args.command} one of: {', '.join(models.GENERATORS)}")
+        return getattr(train, args.command)(config, args.target)
     if args.command == "evaluate":
         import evaluate
         return evaluate.evaluate(config, args.target)
@@ -417,6 +451,9 @@ def main():
                 getattr(figures, step)(ds, config, args)
             else:
                 {"fetch": fetch, "process": process, "relabel": relabel}[step](ds, config, args)
+    if "fetch" in steps and not args.dry_run:              # training needs them, perhaps where there is no internet
+        import train
+        train.depth_weights(config)
 
 
 if __name__ == "__main__":

@@ -17,12 +17,11 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from figures import GOAL, INK, PATH, _axes, _square
+from figures import GOAL, INK, MODELS, PATH, _axes, _square
 from loader import MetricGoalDataset, recording
 from models import GENERATORS
 from train import autocast, comparable, device, folder, load_model, spread, to_device
 
-COLORS = {"unet": "#257de0", "decoder": "#00b894"}
 METRICS = ("error_m", "best_m", "end_m", "direction_deg", "follows_deg")
 
 
@@ -89,7 +88,7 @@ def draw(path, image, goal, driven, outputs, scale, title):
     for name, paths in outputs.items():
         for n, one in enumerate(paths):
             line = np.vstack([[[0, 0]], up(one)])
-            right.plot(*line.T, color=COLORS[name], lw=1.6, alpha=0.7, label=name if n == 0 else None)
+            right.plot(*line.T, color=MODELS[name], lw=1.6, alpha=0.7, label=name if n == 0 else None)
             seen.append(line)
     right.plot(*np.vstack([[[0, 0]], up(driven)]).T, "o-", color=INK, lw=2, ms=4, label="driven")
     direction = up(goal)[0]
@@ -130,7 +129,7 @@ def evaluate(config, which):
         different = [k for k in settings["unet"] if settings["unet"][k] != settings["decoder"][k]]
         print(f"WARNING: the two models differ in more than the generator: {', '.join(different)}")
 
-    out = folder(config, "comparison")
+    out = folder(config, "comparison", "results")
     out.mkdir(parents=True, exist_ok=True)
     horizon, spacing = config["labels"]["len_traj_pred"], config["labels"]["waypoint_spacing"]
     table = []

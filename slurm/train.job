@@ -1,0 +1,19 @@
+#!/bin/bash
+# Both models side by side, one GPU each. Stopped? Submit it again: it continues after the last finished epoch.
+# Start it from the repository folder: sbatch slurm/train.job
+#SBATCH --job-name=flownav-train
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:a100-80g:1
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=64G
+#SBATCH --time=2-00:00:00
+#SBATCH --array=0-1
+#SBATCH --output=slurm/logs/%x_%A_%a.out
+
+module load miniconda3/25.5.1
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate flownav_metric
+set -eo pipefail
+
+models=(unet decoder)
+python metric_goals.py train "${models[$SLURM_ARRAY_TASK_ID]}" --config config.yaml slurm/rocket.yaml

@@ -1,6 +1,6 @@
 # conda env create -f environment.yml
 name: flownav_metric
-channels: [conda-forge]
+channels: [conda-forge, nodefaults]     # nodefaults: nothing from Anaconda's own channels
 dependencies:
   - python=3.12
   - git
