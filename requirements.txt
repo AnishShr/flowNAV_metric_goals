@@ -1,0 +1,7 @@
+numpy
+pyyaml
+matplotlib
+pillow
+tqdm
+h5py
+rosbags
