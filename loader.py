@@ -3,15 +3,12 @@
     from loader import build_loaders
     train_loader, test_loaders = build_loaders(config)       # config: the parsed config.yaml
 
-Each item has the same 7 fields, in the same order, as FlowNav's ViNT_Dataset, so its training loop can unpack it:
+Each item has 4 fields:
 
-    obs_image      (3 * (context_size + 1), H, W)  past and current images, oldest first, 0-1 (not ImageNet-normalized)
-    goal_image     (3, H, W)  image at the goal, for FlowNav's plots only
-    actions        (len_traj_pred, 2)  target waypoints, robot frame, divided by the waypoint spacing
-    distance       log(1 + steps to the goal): the steps themselves reach the hundreds and would swamp the loss
-    goal_pos       (2,)  THE METRIC GOAL, robot frame (forward, left), divided by the waypoint spacing
-    dataset_index  position in loader.datasets
-    action_mask    always 1: every goal was really reached
+    images     (3 * (context_size + 1), H, W)  past and current images, oldest first, 0-1
+    goal       (2,)  the metric goal, robot frame (forward, left), divided by the waypoint spacing
+    path       (len_traj_pred, 2)  target waypoints, same frame and unit
+    log_steps  log(1 + steps to the goal): the steps themselves reach the hundreds and would swamp the loss
 """
 import re
 import time
@@ -26,27 +23,32 @@ from torch.utils.data import ConcatDataset, DataLoader, Dataset as TorchDataset
 from metric_goals import Dataset
 
 
-def in_test(ds, traj, cfg):
-    """Split by a hash of the recording's name: no split files, and adding data moves nothing between the sides."""
+def recording(ds, traj):
+    """Trajectories with the same name here were cut from one recording, or mirror each other."""
     found = re.match(ds.cfg["recording"], traj)
     if not found:
         raise SystemExit(f"{ds.name}: `recording` in the config does not match {traj}")
-    key = f"{cfg['split_seed']} {ds.name} {'_'.join(found.groups())}"
+    return "_".join(found.groups())
+
+
+def in_test(ds, traj, cfg):
+    """Split by a hash of the recording's name: no split files, and adding data moves nothing between the sides."""
+    key = f"{cfg['split_seed']} {ds.name} {recording(ds, traj)}"
     return zlib.crc32(key.encode()) / 2**32 < cfg["test_fraction"]
 
 
 class MetricGoalDataset(TorchDataset):
     """One item per labeled frame. Training draws one of the frame's goals; testing always takes the first."""
 
-    def __init__(self, config, name, split, index=0):
-        self.ds, self.index, self.train = Dataset(name, config), index, split == "train"
+    def __init__(self, config, name, split):
+        self.ds, self.train = Dataset(name, config), split == "train"
         labels, self.image_size = self.ds.label_cfg, tuple(config["loader"]["image_size"])
         self.spacing = labels["waypoint_spacing"]
         self.context = labels["context_size"]
         self.scale = self.ds.cfg["metric_waypoint_spacing"] * self.spacing
         self.names = [traj for traj in self.ds.labeled()
                       if in_test(self.ds, traj, config["loader"]) == (split == "test")]
-        rows = {key: [] for key in ("t", "goal_t", "k", "goal", "waypoints")}
+        rows = {key: [] for key in ("t", "k", "goal", "waypoints")}
         owner, first, count, total = [], [], [], 0
         for n, traj in enumerate(self.names):
             lab = self.ds.load_labels(traj)
@@ -82,23 +84,20 @@ class MetricGoalDataset(TorchDataset):
         traj, t = self.names[self.owner[i]], int(self.rows["t"][row])
         past = range(t - self.context * self.spacing, t + 1, self.spacing)
         return (torch.cat([self.image(traj, p) for p in past]),
-                self.image(traj, int(self.rows["goal_t"][row])),
-                torch.from_numpy(self.rows["waypoints"][row] / self.scale),
-                torch.tensor(np.log1p(self.rows["k"][row]), dtype=torch.float32),
                 torch.from_numpy(self.rows["goal"][row] / self.scale),
-                torch.tensor(self.index),
-                torch.tensor(1.0))
+                torch.from_numpy(self.rows["waypoints"][row] / self.scale),
+                torch.tensor(np.log1p(self.rows["k"][row]), dtype=torch.float32))
 
 
-def build_loaders(config, names=None):
-    """(training loader over all datasets together, {dataset: test loader})."""
+def build_loaders(config, names=None, generator=None):
+    """(training loader over all datasets together, {dataset: test loader}). `generator` fixes the training order."""
     cfg = config["loader"]
     names = names or cfg["datasets"]
     options = dict(batch_size=cfg["batch_size"], num_workers=cfg["num_workers"], pin_memory=torch.cuda.is_available(),
                    persistent_workers=cfg["num_workers"] > 0)
-    train = [MetricGoalDataset(config, name, "train", i) for i, name in enumerate(names)]
-    test = {name: MetricGoalDataset(config, name, "test", i) for i, name in enumerate(names)}
-    return (DataLoader(ConcatDataset(train), shuffle=True, drop_last=True, **options),
+    train = [MetricGoalDataset(config, name, "train") for name in names]
+    test = {name: MetricGoalDataset(config, name, "test") for name in names}
+    return (DataLoader(ConcatDataset(train), shuffle=True, drop_last=True, generator=generator, **options),
             {name: DataLoader(data, shuffle=False, **options) for name, data in test.items()})
 
 
@@ -114,8 +113,7 @@ def check(config, which, batches=10):
     start, seen = None, 0
     for n, batch in enumerate(train):
         if n == 0:                                                 # the first batch includes starting the workers
-            for key, value in zip(("obs_image", "goal_image", "actions", "distance", "goal_pos", "dataset_index",
-                                   "action_mask"), batch):
+            for key, value in zip(("images", "goal", "path", "log_steps"), batch):
                 print(f"  {key:14}{str(tuple(value.shape)):22}{float(value.min()):8.2f} to {float(value.max()):.2f}")
             start = time.time()
         else:

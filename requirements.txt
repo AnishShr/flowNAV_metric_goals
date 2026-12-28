@@ -1,8 +1,0 @@
-numpy
-pyyaml
-matplotlib
-pillow
-tqdm
-h5py
-rosbags
-# for loader.py also torch and torchvision; FlowNav's own environment has them

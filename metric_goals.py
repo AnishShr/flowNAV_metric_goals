@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Relabel navigation datasets with metric goals in the robot frame, and look at them before and after.
+"""FlowNav with metric goals: get the data, relabel it, train two models and compare them.
 
   metric_goals.py prepare all       fetch, process, relabel and audit --save, for every dataset in loader.datasets
 
   metric_goals.py fetch   recon     stream the first trajectories of the archive into raw/
   metric_goals.py process recon     raw/ -> processed/ (NoMaD layout: 0.jpg ... + traj_data.pkl)
   metric_goals.py relabel recon     processed/ -> labels/<trajectory>.npz (the originals are never changed)
-  metric_goals.py loader  all       build the training loaders and time a few batches (needs PyTorch)
   metric_goals.py audit   recon     pose and label checks, printed and saved as a figure
   metric_goals.py view    recon     before/after window (--save: PNG files instead)
   metric_goals.py view    recon --varied     samples from different days, light and goals
+
+  metric_goals.py loader   all      build the training loaders and time a few batches
+  metric_goals.py train    unet     metric goal + FlowNav's U-Net; run it again to continue a stopped training
+  metric_goals.py train    decoder  metric goal + LiMo-style waypoint decoder
+  metric_goals.py evaluate all      straight line, unet and decoder on the same test frames
 """
 import argparse
 import html
@@ -371,8 +375,10 @@ def relabel(ds, config, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["prepare", "fetch", "process", "relabel", "audit", "view", "loader"])
-    parser.add_argument("dataset", help="a dataset of the config, or all: those in loader.datasets")
+    parser.add_argument("command", choices=["prepare", "fetch", "process", "relabel", "audit", "view", "loader",
+                                            "train", "evaluate"])
+    parser.add_argument("target", help="a dataset of the config, or all: those in loader.datasets. "
+                                       "For train: unet or decoder")
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
     parser.add_argument("--dry-run", action="store_true", help="fetch: only print what would be downloaded")
     parser.add_argument("--save", action="store_true", help="view, audit: write PNG files, open no window")
@@ -382,8 +388,17 @@ def main():
     config = yaml.safe_load(args.config.read_text())
     if args.command == "loader":
         import loader
-        return loader.check(config, args.dataset)
-    names = config["loader"]["datasets"] if args.dataset == "all" else [args.dataset]
+        return loader.check(config, args.target)
+    if args.command == "train":
+        import models
+        import train
+        if args.target not in models.GENERATORS:
+            raise SystemExit(f"train one of: {', '.join(models.GENERATORS)}")
+        return train.train(config, args.target)
+    if args.command == "evaluate":
+        import evaluate
+        return evaluate.evaluate(config, args.target)
+    names = config["loader"]["datasets"] if args.target == "all" else [args.target]
     steps = ["fetch", "process", "relabel", "audit"] if args.command == "prepare" else [args.command]
     if args.command == "prepare":
         args.save = True

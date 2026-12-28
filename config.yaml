@@ -1,4 +1,4 @@
-# All parameters of the metric-goal relabeling. Nothing has a default in the code.
+# All parameters: data, relabeling, training and comparison. Nothing has a default in the code.
 root: data                 # raw/, processed/, labels/ and figures/ go here; relative to this repository, or absolute
 
 labels:
@@ -14,10 +14,44 @@ labels:
 loader:                    # loader.py, the PyTorch data for training
   datasets: [recon, go_stanford, sacson]
   image_size: [96, 96]     # FlowNav: 96 x 96
-  batch_size: 512
-  num_workers: 8
+  batch_size: 512          # FlowNav: 512
+  num_workers: 8           # processes that load images; on a cluster, not more than the CPUs of the job
   test_fraction: 0.2       # of the recordings
   split_seed: 0
+
+model:                     # shared by both models unless noted; values from FlowNav's flownav.yaml
+  encoding_size: 256
+  heads: 4
+  layers: 4
+  ff_factor: 4
+  depth_pool: 64
+  depth_weights_url: https://huggingface.co/depth-anything/Depth-Anything-V2-Small/resolve/main/depth_anything_v2_vits.pth
+  action_min: [-2.5, -4.0] # one step (forward, left) in waypoint units; this range becomes -1 to 1
+  action_max: [5.0, 4.0]
+  sample_steps: 10         # Euler steps from noise to a path
+  unet: {down_dims: [64, 128, 256], cond_predict_scale: false}    # model `unet` only
+  decoder: {layers: 4, heads: 4}                                  # model `decoder` only
+
+train:                     # the same for both models
+  output: runs             # -> runs/<run>/unet and runs/<run>/decoder; relative to this repository, or absolute
+  run: first               # change it for every new experiment
+  epochs: 30
+  lr: 1.0e-4
+  warmup_epochs: 4         # then cosine down to 0
+  goal_mask_prob: 0.5      # share of samples trained without a goal
+  distance_weight: 1.0e-4  # FlowNav's alpha
+  ema_power: 0.75
+  amp: true                # bfloat16: less memory and faster; false = FlowNav's full precision
+  validation_samples: 1024 # test frames per dataset, after every epoch; only for watching, nothing is selected by it
+  seed: 0
+
+evaluate:                  # `evaluate`: both models and a straight line on the same test frames
+  samples: 5000            # per dataset, evenly spread
+  paths: 8                 # drawn per frame
+  turning_deg: 20          # "turning" frames: the driver's path points this far away from the goal direction
+  figures: 12              # frames drawn per dataset
+  bootstrap: 1000
+  seed: 0
 
 view:
   samples_per_trajectory: 5     # evenly spread over the trajectory
