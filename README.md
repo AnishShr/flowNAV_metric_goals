@@ -117,12 +117,16 @@ queue and for moving data. `slurm/` has one job file per step. They use `config.
     sbatch slurm/train.job                          # both models side by side
     sbatch --dependency=afterok:<id of the training job> slurm/evaluate.job
 
-- **Watch:** `squeue -u $USER`, the logs in `slurm/logs/`, and `results/rocket_seed0/<model>/summary.md`.
+- **Watch:** `squeue -u $USER` lists your jobs. `tail -f slurm/logs/<log file>` shows the progress bar with the time left
+  (`elapsed<left`); for training it covers all epochs. Ctrl+C stops only the watching, not the job.
 - **Mail when a job ends:** `sbatch --mail-type=END,FAIL --mail-user=<address> slurm/train.job`
-- **Time limit reached?** Submit the same job again. Training continues after its last finished epoch.
+- **Time limit reached?** Submit the same job again. Training continues after its last finished epoch, the RECON download
+  at the same byte, and the SACSoN download after the last finished bags. Their server can be slow: at 0.15 MB/s, RECON
+  alone takes 4 days, so `prepare.job` may need that more than once. Never run it twice at the same time.
 - **Get the results,** from your own computer:
   `rsync -av <username>@rocket.hpc.ut.ee:flowNAV_metric_goals/results/ results/`
-- **Space:** check `myquota`. `data/raw` (about 94 GB) can be deleted once the audits look right.
+- **Space:** check `myquota`. `data/raw` (about 94 GB, and up to 53 GB more until RECON is unpacked) can be deleted once the
+  audits look right.
 
 `check.job` prints the GPU and driver, tries every download, and trains both models for a few steps at the full batch
 size. If something fails there:

@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
 from figures import GOAL, INK, MODELS, PATH, _axes, _square
 from loader import MetricGoalDataset, recording
@@ -142,7 +143,7 @@ def evaluate(config, which):
         values, turning = {m: [] for m in ("straight line", *models)}, []
         chosen, position = set(np.linspace(0, len(subset) - 1, min(cfg["figures"], len(subset))).astype(int)), 0
         torch.manual_seed(cfg["seed"])
-        for batch in loader:
+        for batch in tqdm(loader, desc=f"evaluate {name}", unit="batch", mininterval=1):
             images, goal, path, _ = to_device(batch, dev)
             noise = torch.randn(len(goal), cfg["paths"], horizon, 2, device=dev)       # the same for both models
             predict = {"straight line": lambda images, goal: straight_line(goal, horizon)[:, None]}

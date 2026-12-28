@@ -123,37 +123,55 @@ def unsupported(ds, command):
 
 
 class ResumingDownload:
-    """A URL read from start to end, reconnecting at the same byte when the connection drops."""
+    """A URL read from start to end. What has arrived is kept in `folder`, so after a lost connection, or in a later
+    job, the download continues at the same byte."""
 
-    def __init__(self, url, retries=20, wait=15):
+    def __init__(self, url, folder, retries=20, wait=15):
         self.url, self.retries, self.wait = url, retries, wait
-        self.offset, self.response = 0, None
+        self.position, self.response = 0, None
         with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60) as head:
             self.size, self.etag = int(head.headers["Content-Length"]), head.headers["ETag"]
+        self.file = folder / f"archive-{re.sub(r'[^0-9A-Za-z]', '', self.etag)}.part"    # another file, another name
+        self.writer = open(self.file, "ab", buffering=0)
+        self.reader = open(self.file, "rb")
+        self.saved = self.file.stat().st_size
 
     def read(self, size):
-        size, failures = min(size, self.size - self.offset), 0
-        while size > 0:
+        if self.position == self.saved < self.size:
+            self.receive()
+        data = self.reader.read(min(size, self.saved - self.position))
+        self.position += len(data)
+        return data
+
+    def receive(self):
+        failures = 0
+        while True:
             try:
                 if self.response is None:
                     # If-Range: a changed file comes back whole (200) and is refused below
-                    headers = {"Range": f"bytes={self.offset}-", "If-Range": self.etag}
+                    headers = {"Range": f"bytes={self.saved}-", "If-Range": self.etag}
                     self.response = urllib.request.urlopen(
                         urllib.request.Request(self.url, headers=headers), timeout=60)
                     if self.response.status != 206:
                         raise SystemExit("the server did not resume the download; run fetch again")
-                data = self.response.read(size)
+                data = self.response.read(1 << 18)
                 if not data:
                     raise ConnectionError("connection closed early")
-                self.offset += len(data)
-                return data
+                break
             except OSError as error:
                 self.response, failures = None, failures + 1
                 if failures > self.retries:
                     raise
-                print(f"  {error}; reconnecting at {self.offset / 1e9:.2f} GB", flush=True)
+                print(f"  {error}; reconnecting at {self.saved / 1e9:.2f} GB", flush=True)
                 time.sleep(self.wait)
-        return b""
+        if self.file.stat().st_size != self.saved:
+            raise SystemExit(f"another fetch is writing {self.file}")
+        self.writer.write(data)
+        self.saved += len(data)
+
+    def close(self):
+        self.reader.close()
+        self.writer.close()
 
 
 def fetch(ds, config, args):
@@ -167,11 +185,19 @@ def fetch(ds, config, args):
     print(f"{ds.cfg['url']}\n  -> {ds.raw}, {'all' if wanted < 0 else wanted} trajectories")
     if args.dry_run:
         return
+    complete = ds.raw / "complete"                         # holds the number of files in the whole archive
+    if complete.exists() and len(list(ds.raw.glob("*.hdf5"))) >= int(complete.read_text()):
+        print("already complete")
+        return
     ds.raw.mkdir(parents=True, exist_ok=True)
-    count = 0
-    download = ResumingDownload(ds.cfg["url"])
-    with tarfile.open(fileobj=download, mode="r|gz") as tar:
+    count, all_read = 0, False
+    download = ResumingDownload(ds.cfg["url"], ds.raw)
+    if download.saved:
+        print(f"{download.saved / 1e9:.2f} of {download.size / 1e9:.2f} GB are here already", flush=True)
+    with (tarfile.open(fileobj=download, mode="r|gz") as tar,
+          tqdm(total=download.size, unit="B", unit_scale=True, desc="fetch", mininterval=1) as bar):
         for member in tar:
+            bar.update(download.position - bar.n)
             if count == wanted:
                 break
             if not (member.isfile() and member.name.endswith(".hdf5")):
@@ -184,8 +210,12 @@ def fetch(ds, config, args):
             with open(part, "wb") as out:
                 shutil.copyfileobj(tar.extractfile(member), out)
             part.rename(target)
-            if count % 100 == 0 or 0 < wanted <= 100:
-                print(f"  {count} trajectories, {download.offset / 1e9:.1f} of {download.size / 1e9:.1f} GB", flush=True)
+        else:
+            all_read = True
+    download.close()
+    if all_read:                                           # everything is unpacked: the archive is not needed any more
+        complete.write_text(str(count))
+        download.file.unlink()
     print(f"{count} trajectories in {ds.raw}")
 
 

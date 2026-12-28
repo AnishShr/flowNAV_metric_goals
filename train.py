@@ -198,13 +198,15 @@ def train(config, generator):
         write_results(config, generator, history, facts)   # in case it was stopped between saving and writing
         print(f"continuing after epoch {start} of {cfg['epochs']}")
 
+    # One bar for the whole training. smoothing=0: the time left counts the tests after each epoch too
+    bar = tqdm(total=total, initial=step, unit="batch", smoothing=0, mininterval=1 if sys.stderr.isatty() else 10)
     for epoch in range(start, cfg["epochs"]):
         order.manual_seed(cfg["seed"] + epoch)
         torch.manual_seed(cfg["seed"] + epoch)
         model.train()
         began, sums = time.time(), torch.zeros(2, device=dev)
-        for batch in tqdm(train_loader, desc=f"{generator} epoch {epoch + 1}/{cfg['epochs']}",
-                          mininterval=5 if sys.stderr.isatty() else 60):
+        bar.set_description(f"{generator} epoch {epoch + 1}/{cfg['epochs']}")
+        for batch in train_loader:
             factor = (step + 1) / warmup if step < warmup else 0.5 * (
                 1 + math.cos(math.pi * (step - warmup) / max(1, total - warmup)))
             for group in optimizer.param_groups:
@@ -218,12 +220,14 @@ def train(config, generator):
             with torch.no_grad():
                 torch._foreach_lerp_(averaged, trained, 1 - decay)
             sums += torch.stack([flow, distance])
+            bar.update()
         flow, distance = (sums / per_epoch).tolist()
         if not math.isfinite(flow):
             raise SystemExit(f"the loss is {flow} in epoch {epoch + 1}; {latest} still holds the epoch before")
         flows, errors = validate(average, test_loaders, config, dev)
         test_flow = sum(share[name] * value for name, value in flows.items())
         minutes = (time.time() - began) / 60
+        bar.clear()
         print(f"epoch {epoch + 1}: flow loss {flow:.4f} (test {test_flow:.4f}), distance loss {distance:.3f}, "
               "waypoint error on test drives: " + ", ".join(f"{name} {value:.3f} m" for name, value in errors.items()) + f", {minutes:.1f} min", flush=True)
 
@@ -236,6 +240,7 @@ def train(config, generator):
         save({"generator": generator, "config": comparable(config), "epoch": epoch + 1,
               "model": average.state_dict()}, out / "model.pt")
         write_results(config, generator, history, facts)
+    bar.close()
     print(f"finished: {out / 'model.pt'}, summary and curves in {folder(config, generator, 'results')}")
 
 
