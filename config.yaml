@@ -1,17 +1,23 @@
 # All parameters of the metric-goal relabeling. Nothing has a default in the code.
 root: data                 # raw/, processed/, labels/ and figures/ go here; relative to this repository, or absolute
 
-all: [recon, go_stanford, sacson]     # what `all` means on the command line
-
 labels:
   context_size: 3          # past frames the model sees (FlowNav: 3), so t starts at 3 * waypoint_spacing
   len_traj_pred: 8         # future waypoints per sample (FlowNav: 8)
   waypoint_spacing: 1      # frames between waypoints (FlowNav: 1)
   max_goal_m: 20.0         # goal distance, straight line from the robot, sampled log-uniformly from
                            # the dataset's min_goal_m (below) up to this
-  goals_per_frame: 1       # goals drawn for each frame
+  goals_per_frame: 1       # goals drawn for each frame; the training loader picks one of them at random each time
   jump_factor: 5.0         # a step longer than this many median steps is a pose jump; samples never cross it
   seed: 0
+
+loader:                    # loader.py, the PyTorch data for training
+  datasets: [recon, go_stanford, sacson]
+  image_size: [96, 96]     # FlowNav: 96 x 96
+  batch_size: 512
+  num_workers: 8
+  test_fraction: 0.2       # of the recordings
+  split_seed: 0
 
 view:
   samples_per_trajectory: 5     # evenly spread over the trajectory
@@ -31,6 +37,7 @@ datasets:
     metric_waypoint_spacing: 0.25
     min_goal_m: 1.0
     end_slack: 3                # last frames never used, also not as goals: many drives end in a collision (FlowNav: 3)
+    recording: ^(jackal_[\d-]+)  # trajectories with the same match go to the same side of the train/test split
   go_stanford:
     format: processed_zip       # NoMaD's version, already in the processed layout (0.8 GB, 3696 trajectories)
     url: https://drive.usercontent.google.com/download?id=1BVGA46WbvOZFyuzkzV2n_yZqcQsdIJy7&export=download&confirm=t
@@ -38,6 +45,7 @@ datasets:
     metric_waypoint_spacing: 0.12
     min_goal_m: 0.5
     end_slack: 0
+    recording: ^([a-z]+\d+[a-z]+)F?_(\d+)   # a trajectory and its mirrored copy (F) stay together
   sacson:
     format: sacson_bags
     url: https://rail.eecs.berkeley.edu/datasets/huron/
@@ -51,6 +59,7 @@ datasets:
     metric_waypoint_spacing: 0.255
     min_goal_m: 1.0
     end_slack: 3
+    recording: ^(.+)_\d+$
   # The others are used once their data is in root/processed/<name>/<trajectory>/{0.jpg, ..., traj_data.pkl}
-  scand:        {format: processed, metric_waypoint_spacing: 0.38, min_goal_m: 1.5, end_slack: 3}
-  tartan_drive: {format: processed, metric_waypoint_spacing: 0.72, min_goal_m: 3.0, end_slack: 3}
+  scand:        {format: processed, metric_waypoint_spacing: 0.38, min_goal_m: 1.5, end_slack: 3, recording: ^(.+)_\d+$}
+  tartan_drive: {format: processed, metric_waypoint_spacing: 0.72, min_goal_m: 3.0, end_slack: 3, recording: ^(.+)_\d+$}
