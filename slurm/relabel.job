@@ -1,0 +1,18 @@
+#!/bin/bash
+# New labels and audits for every dataset in loader.datasets, from data/processed: after a change under `labels`
+# (for example goal_waypoints). Downloads nothing, so data/raw may be gone.
+# Start it from the repository folder: sbatch slurm/relabel.job
+#SBATCH --job-name=flownav-relabel
+#SBATCH --partition=main
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=06:00:00
+#SBATCH --output=slurm/logs/%x_%j.out
+
+module load miniconda3/25.5.1
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate flownav_metric
+set -eo pipefail
+
+python metric_goals.py relabel all --config config.yaml slurm/rocket.yaml
+python metric_goals.py audit all --save --config config.yaml slurm/rocket.yaml

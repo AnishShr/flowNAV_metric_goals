@@ -5,14 +5,17 @@ labels:
   context_size: 3          # past frames the model sees (FlowNav: 3), so t starts at 3 * waypoint_spacing
   len_traj_pred: 8         # future waypoints per sample (FlowNav: 8)
   waypoint_spacing: 1      # frames between waypoints (FlowNav: 1)
-  max_goal_m: 20.0         # goal distance, straight line from the robot, sampled log-uniformly from
-                           # the dataset's min_goal_m (below) up to this
+  goal_waypoints: [8, 40]  # goal distance, straight line from the robot, sampled log-uniformly in this range, in
+                           # waypoints: x metric_waypoint_spacing gives metres (recon: 2-10 m, go_stanford: 0.96-4.8 m).
+                           # The same for every dataset because the model sees goals in waypoints. On the Jackal
+                           # (0.25 m): sub-goals 2-10 m ahead. Almost no goal is inside the 8 waypoints, so almost
+                           # none teaches stopping: the robot stops at the end of its route by the odometry
   goals_per_frame: 1       # goals drawn for each frame; the training loader picks one of them at random each time
   jump_factor: 5.0         # a step longer than this many median steps is a pose jump; samples never cross it
   seed: 0
 
 loader:                    # loader.py, the PyTorch data for training
-  datasets: [recon, go_stanford, sacson]
+  datasets: [recon, go_stanford, sacson, tartan_drive]
   image_size: [96, 96]     # FlowNav: 96 x 96
   batch_size: 512          # FlowNav: 512
   num_workers: 8           # processes that load images; on a cluster, not more than the CPUs of the job
@@ -54,6 +57,12 @@ evaluate:                  # `evaluate`: both models and a straight line on the 
   bootstrap: 1000
   seed: 0
 
+export:                    # `export`: runs/<run>/<model>/model.pt -> model.onnx next to it, for deploy/
+  paths: 8                 # paths drawn per call; fixed in the file
+  opset: 20                # ONNX operator set; TensorRT 10 reads it
+  tolerance: 1.0e-3        # largest allowed difference from PyTorch, in waypoints
+  seed: 0                  # the random inputs of that check
+
 view:
   samples_per_trajectory: 5     # evenly spread over the trajectory
   save_count: 12                # figures written by `view --save`
@@ -64,13 +73,11 @@ view:
 
 datasets:
   # metric_waypoint_spacing: metres per waypoint, from FlowNav's data_config.yaml (sacson: NoMaD's)
-  # min_goal_m: about half the distance the 8 waypoints cover, so some goals still teach stopping
   recon:
     format: recon_hdf5
     url: http://rail.eecs.berkeley.edu/datasets/recon-navigation/recon_dataset.tar.gz
     num_trajectories: -1        # streamed from the start of the 53 GB archive; -1 = all of them
     metric_waypoint_spacing: 0.25
-    min_goal_m: 1.0
     end_slack: 3                # last frames never used, also not as goals: many drives end in a collision (FlowNav: 3)
     recording: ^(jackal_[\d-]+)  # trajectories with the same match go to the same side of the train/test split
   go_stanford:
@@ -78,7 +85,6 @@ datasets:
     url: https://drive.usercontent.google.com/download?id=1BVGA46WbvOZFyuzkzV2n_yZqcQsdIJy7&export=download&confirm=t
     fix_right_turns: true       # its positions bend the wrong way in right turns, see labels.fix_right_turns
     metric_waypoint_spacing: 0.12
-    min_goal_m: 0.5
     end_slack: 0
     recording: ^([a-z]+\d+[a-z]+)F?_(\d+)   # a trajectory and its mirrored copy (F) stay together
   sacson:
@@ -92,9 +98,28 @@ datasets:
                                 # its "4 Hz", because the clock of these bags runs ~3.6 times too fast
     timezone: America/Los_Angeles
     metric_waypoint_spacing: 0.255
-    min_goal_m: 1.0
     end_slack: 3
     recording: ^(.+)_\d+$
-  # The others are used once their data is in root/processed/<name>/<trajectory>/{0.jpg, ..., traj_data.pkl}
-  scand:        {format: processed, metric_waypoint_spacing: 0.38, min_goal_m: 1.5, end_slack: 3, recording: ^(.+)_\d+$}
-  tartan_drive: {format: processed, metric_waypoint_spacing: 0.72, min_goal_m: 3.0, end_slack: 3, recording: ^(.+)_\d+$}
+  tartan_drive:                 # TartanDrive 1.0 (2021): Yamaha ATV off-road, Pittsburgh. Its own server is down; this is
+    format: tartan_drive_bags   # a full copy of its 615 bags on HuggingFace (2.7 TB). Read in two passes: odometry and
+                                # image stamps, then only the images kept (see tartan_drive.py)
+    repos: [franciszzj/TartanDrive_0, franciszzj/TartanDrive_1, franciszzj/TartanDrive_2]
+    listing: https://huggingface.co/api/datasets/{repo}/tree/main?recursive=true
+    file_url: https://huggingface.co/datasets/{repo}/resolve/main/{path}
+    num_bags: 10                # here: the first 10 (about 2 GB read); -1: all 615 (slurm/rocket.yaml)
+    parallel: 8                 # bags read at the same time
+    scan_bytes: 24576           # pass 1 reads this much at the start of an image chunk: its odometry and the image's
+                                # stamp lie in the first 18 kB at most (one bag measured); more is read when needed
+    image_topic: /multisense/left/image_rect_color    # 1024 x 544, 20 Hz
+    odom_topic: /odometry/filtered_odom               # 50 Hz, GPS/INS
+    yaw_offset_deg: 90          # the vehicle drives 90 deg left of the odometry's yaw (NoMaD: ang_offset pi/2)
+    max_pose_gap_s: 0.6         # an image needs odometry this close before and after it. Only the odometry in the
+                                # image chunks is read: holes up to 0.5 s, 7 cm error at most. A dropped image cuts the drive
+    image_width: 512            # stored JPEG size: 512 x 272. The loader crops 4:3 and resizes, as for the others
+    jpeg_quality: 90
+    timezone: America/New_York
+    metric_waypoint_spacing: 0.72   # NoMaD's. Frames are kept every 0.72 m driven, so it holds at every speed (0-8 m/s)
+    end_slack: 3
+    recording: ^(.+)_\d+$       # the trajectories of one bag stay together
+  # Used once its data is in root/processed/<name>/<trajectory>/{0.jpg, ..., traj_data.pkl}
+  scand:        {format: processed, metric_waypoint_spacing: 0.38, end_slack: 3, recording: ^(.+)_\d+$}

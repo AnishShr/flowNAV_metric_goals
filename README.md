@@ -60,7 +60,7 @@ This runs four steps for each dataset. Each can also be run alone, for one datas
 
 - Start long downloads inside `tmux`. `fetch` survives dropped connections. If it is stopped, run it again: finished
   files are kept, but RECON is one archive and is read from its start again.
-- After changing anything under `labels` or a `min_goal_m`, only `relabel` is needed.
+- After changing anything under `labels` (for example `goal_waypoints`), only `relabel` is needed.
 - The images of a trajectory are in one zip, because clusters limit the number of files. Folders in NoMaD's layout
   (`0.jpg`, `1.jpg`, ...) work too.
 - `data/raw` can be deleted once `process` is done.
@@ -117,16 +117,25 @@ queue and for moving data. `slurm/` has one job file per step. They use `config.
     sbatch slurm/train.job                          # both models side by side
     sbatch --dependency=afterok:<id of the training job> slurm/evaluate.job
 
+Later, with a dataset added and the labels changed (here: TartanDrive, and goals of 8-40 waypoints), and a new `run` in
+`slurm/rocket.yaml`:
+
+    git pull
+    sbatch --array=3 slurm/prepare.job              # TartanDrive only
+    sbatch --dependency=afterok:<id of prepare> slurm/relabel.job       # new labels for all, downloads nothing
+    sbatch --dependency=afterok:<id of relabel> --array=1 slurm/train.job    # the decoder only
+    sbatch --dependency=afterok:<id of the training job> slurm/evaluate.job
+
 - **Watch:** `squeue -u $USER` lists your jobs. `tail -f slurm/logs/<log file>` shows the progress bar with the time left
   (`elapsed<left`); for training it covers all epochs. Ctrl+C stops only the watching, not the job.
 - **Mail when a job ends:** `sbatch --mail-type=END,FAIL --mail-user=<address> slurm/train.job`
 - **Time limit reached?** Submit the same job again. Training continues after its last finished epoch, the RECON download
-  at the same byte, and the SACSoN download after the last finished bags. Their server can be slow: at 0.15 MB/s, RECON
+  at the same byte, and the SACSoN and TartanDrive downloads after the last finished bags. Their server can be slow: at 0.15 MB/s, RECON
   alone takes 4 days, so `prepare.job` may need that more than once. Never run it twice at the same time.
 - **Get the results,** from your own computer:
   `rsync -av <username>@rocket.hpc.ut.ee:flowNAV_metric_goals/results/ results/`
-- **Space:** check `myquota`. `data/raw` (about 94 GB, and up to 53 GB more until RECON is unpacked) can be deleted once the
-  audits look right.
+- **Space:** check `myquota`. `data/raw` (about 94 GB, and up to 53 GB more until RECON is unpacked, plus about 3 GB of
+  TartanDrive) can be deleted once the audits look right.
 
 `check.job` prints the GPU and driver, tries every download, and trains both models for a few steps at the full batch
 size. If something fails there:
@@ -178,6 +187,48 @@ paths = model.sample(images, goal, paths=8)[0]      # (8, 8, 2), in the same uni
 The 4 frames must be about as far apart in distance as one waypoint. The goal has to be updated from odometry as the
 robot moves.
 
+## 8. On the robot: ONNX, and a replay of a recorded drive
+
+The robot needs neither PyTorch nor this environment. Export the models where they were trained (here: the Rocket run named in
+`slurm/rocket.yaml`, whose `model.pt` files were copied to `runs/<run>/`):
+
+    python metric_goals.py export all --config config.yaml slurm/rocket.yaml
+
+This writes `model.onnx` next to each `model.pt` and checks it against PyTorch. One file holds the whole step: 4 camera
+frames, the goal and the noise go in, 8 paths come out, after all 10 flow steps. Then, on the robot's computer:
+
+    conda env create -f deploy/environment.yml       # ONNX Runtime with CUDA 12; needs NVIDIA driver 525 or newer
+    conda activate flownav_deploy
+    python deploy/jackal.py check                    # runs on cuda? how fast? same paths as on the CPU?
+    python deploy/jackal.py replay <bag>             # both models on a recorded drive
+
+All settings are in `deploy/jackal.yaml`. `replay` reads a ROS 1 or ROS 2 bag with the camera images and the VIO
+odometry (topics in `replay`). The odometry is the route: a sub-goal every `subgoal_spacing_m`. The goal is one
+sub-goal, kept until the robot is within `reach_m` of it, then the next one, as when the robot follows a route it drove
+before. It writes `deploy/output/<bag>/`:
+
+| File | |
+|---|---|
+| `video.mp4` | the camera with the model's input, both models' 8 paths next to the path really driven (the one ending closest to the goal marked, with its model and number), and the whole route |
+| `frames.csv` | per frame: pose, goal, and per model: time per call, ATE and direction of its 8 paths against the driven path (mean), its path ending closest to the goal (number, ATE, direction) |
+| `paths.npz` | the 8 paths of each model at every frame, the goal and the driven path, in metres in the robot's frame |
+| `summary.md` | where each model ran, its speed, ATE and direction, how often it had the path ending closest to the goal, and the settings |
+
+- **Near a sub-goal:** the 8 waypoints reach about 2 m. The model learned to stop at a goal nearer than that, so its
+  paths shorten as the robot closes in on a sub-goal, and grow again when the next one takes its place. Goals are
+  8-40 waypoints in training (`goal_waypoints`), 2-10 m on the Jackal (`rocket_seed0` was trained on 1-20 m): with
+  such a model, switch sub-goals before they come closer than 2 m (`reach_m`), and stop at the end of the route by
+  the odometry.
+- **Frame rate:** the model was trained on frames ~0.25 m apart (RECON: ~4 frames/s at ~0.9 m/s). Driving faster wants
+  more frames per second (`frame_rate_hz`). ATE (the mean distance between a path's waypoints and the robot's positions
+  at the same times) is matched in time, so driving faster also adds to it.
+- **TensorRT:** with `tensorrt` first in `providers` the models run 3-4 times faster, but TensorRT 10.16 computes the
+  goal encoder's first layer wrongly (paths off by up to ~0.3 m in `check`), so it is left out for now. CUDA gives the
+  CPU's paths exactly.
+- **The camera:** RECON and SACSoN were filmed with fisheye cameras; the D435i's colour camera sees ~69° across. The
+  replay shows what that costs. Keep its view clear: anything fixed in the image (like the cable that hangs in front of
+  it in `jackal_run.bag`) reaches the model's 96x96 input, and no training image had one.
+
 ## What differs from FlowNav
 
 - An MLP on `[log(1 + distance), cos(bearing), sin(bearing)]` replaces the goal EfficientNet. Without a goal, a learned
@@ -190,13 +241,27 @@ robot moves.
 
 ## The datasets
 
-| | Waypoint spacing | Goals | Notes |
+| | Waypoint spacing | Goals (8-40 waypoints) | Notes |
 |---|---|---|---|
-| [RECON](https://sites.google.com/view/recon-robot/dataset) | 0.25 m | 1-20 m | outdoor, Jackal, fisheye camera |
-| [GoStanford](https://github.com/robodhruv/visualnav-transformer#data-wrangling) (NoMaD's version) | 0.12 m | 0.5-20 m | indoor |
-| [SACSoN / HuRoN](https://sites.google.com/view/sacson-review/huron-dataset) | 0.255 m | 1-20 m | indoor, among people |
+| [RECON](https://sites.google.com/view/recon-robot/dataset) | 0.25 m | 2-10 m | outdoor, Jackal, fisheye camera |
+| [GoStanford](https://github.com/robodhruv/visualnav-transformer#data-wrangling) (NoMaD's version) | 0.12 m | 0.96-4.8 m | indoor |
+| [SACSoN / HuRoN](https://sites.google.com/view/sacson-review/huron-dataset) | 0.255 m | 2.04-10.2 m | indoor, among people |
+| [TartanDrive 1.0](https://github.com/castacks/tartan_drive) ([copy on HuggingFace](https://huggingface.co/datasets/franciszzj/TartanDrive_0)) | 0.72 m | 5.76-28.8 m | off-road, ATV, 2021 |
 
-FlowNav also trains on SCAND and TartanDrive, which are not supported here yet.
+FlowNav also trains on SCAND, not supported here (its download did not work). TartanDrive 2.0 is not either: its
+server (AirLab, CMU) does not answer, from Rocket either, and the only copy found, a LeRobot export on HuggingFace, stores positions rounded
+to 0.5 m.
+
+- **TartanDrive is read in pieces.** Its 615 bags (2.7 TB) are mostly stereo point clouds, height maps and the other
+  cameras (it has no lidar). `fetch` reads each bag over HTTP in two passes (`tartan_drive.py`): first the few kB at the
+  start of every colour-image chunk, which hold the odometry and the image's stamp; then only the images of the frames
+  kept, about 1 in 6. That is about 110 GB in all, about 5 h with 8 bags at a time on a laptop. The images are shrunk to
+  512 x 272. A pose is interpolated for every image, at most 7 cm off. Changing `metric_waypoint_spacing`,
+  `max_pose_gap_s` or `yaw_offset_deg` of `tartan_drive` means fetching again (the goal range does not: `relabel`).
+- **TartanDrive's frames are kept by distance,** one every 0.72 m driven, because it drives at 0 to 8 m/s: by time,
+  their spacing would vary as much. The odometry's yaw points 90 deg to the right of the direction of travel and is
+  turned back (as in NoMaD). Its positions come from GPS/INS without RTK (about 0.5 m absolute, smooth from frame to
+  frame). Each bag is a separate drive of 10 to 100 s, so short ones give few labels.
 
 - **GoStanford's positions are corrected.** In right turns they bend the wrong way (by half the turn angle, to the
   wrong side). `process` repairs this, so do not use the zip's own `traj_data.pkl`. After the repair, 99.95 % of the
@@ -214,11 +279,14 @@ FlowNav also trains on SCAND and TartanDrive, which are not supported here yet.
 | `config.yaml` | every parameter |
 | `metric_goals.py` | the commands |
 | `labels.py` | the relabeling itself |
+| `tartan_drive.py` | reads the odometry and the kept images of the TartanDrive bags, over HTTP |
 | `figures.py` | the viewer, the audit figure and the training curves |
 | `loader.py` | PyTorch datasets, split and loaders |
 | `models.py` | the shared encoder and the two waypoint generators |
 | `train.py` | training, its summaries, and `check` |
 | `evaluate.py` | the comparison |
+| `export.py` | `model.pt` -> `model.onnx` |
+| `deploy/` | on the robot, without PyTorch: its environment, settings, `jackal.py` (`check`, `replay`) |
 | `slurm/` | jobs and settings for the Rocket cluster |
 
 `models.py` is adapted from FlowNav (MIT License, Copyright (c) 2025 UTN Artifical Intelligence and Robotics Lab, see `LICENSE-FlowNav`).

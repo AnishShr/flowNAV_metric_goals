@@ -1,0 +1,39 @@
+# deploy/jackal.py: the exported models on the Jackal. Nothing has a default in the code.
+# Paths are relative to this repository, or absolute.
+models:                        # from `metric_goals.py export`
+  unet: runs/rocket_seed0/unet/model.onnx
+  decoder: runs/rocket_seed0/decoder/model.onnx
+
+runtime:
+  providers: [cuda, cpu]             # tried in this order; parts one can't run go to the next. Not tensorrt for now:
+                                     # TensorRT 10.16 computes the goal encoder's first layer wrongly (paths off by
+                                     # up to ~0.3 m in `check`)
+  cuda_tf32: false                   # true: TF32 matrix maths, a little faster, paths differ by up to ~3 mm
+  tensorrt_fp16: false               # with tensorrt: true is faster; check its difference first (`check`)
+  engine_cache: deploy/engines       # with tensorrt: its engines, built on the first start (minutes), then loaded
+
+policy:
+  metric_waypoint_spacing: 0.25  # metres per waypoint, as RECON (a Jackal too): goals are divided by it, paths multiplied
+  frame_rate_hz: 4               # camera frames per second the model sees; RECON's are ~0.25 m apart at ~0.9 m/s,
+                                 # so faster driving wants more (1.4 m/s: ~5.6)
+  noise: fixed                   # fixed: the same noise every frame, so the paths change only with the scene;
+                                 # fresh: new noise every frame, as FlowNav
+  seed: 0
+
+route:                           # the recorded drive, followed sub-goal by sub-goal
+  subgoal_spacing_m: 4.0         # one sub-goal every this many metres along it
+  reach_m: 0.5                   # the goal stays until the robot is this close, then it is the next sub-goal. Under
+                                 # ~2 m (the 8 waypoints) the model learned to stop at the goal, so its paths shorten
+
+check:                           # `check`: speed, and difference from the CPU
+  runs: 50
+
+replay:                          # `replay <bag>`: ROS 1 .bag or ROS 2 bag folder
+  image_topic: /camera/color/image_raw    # sensor_msgs/Image, or .../compressed (CompressedImage)
+  odometry_topic: /stereo_vio/odometry    # the route and where the robot is; /stereo_vio/odometry_loop jumps when a
+                                          # loop closes
+  start_s: 0                     # from the bag's start
+  duration_s: -1                 # -1: to the end
+  output: deploy/output          # -> <output>/<bag name>/: video.mp4, frames.csv, paths.npz, summary.md
+  close_up_m: 5.0                # the close-up shows this far ahead: past subgoal_spacing_m + reach_m keeps the goal in it
+  video_speed: 1.0               # 1: real time

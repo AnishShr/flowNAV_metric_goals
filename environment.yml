@@ -22,6 +22,10 @@ dependencies:
       # the versions FlowNav uses: DINOv2 (depth encoder) and the 1D U-Net
       - depth-anything-v2 @ git+https://github.com/debOliveira/depth-anything-V2.git@7885bbc0647bc64d55ff5803561ea2c7dea1af72
       - diffusion-policy @ git+https://github.com/debOliveira/diffusion_policy.git@db1434cc256b53deb0ad7228c129c0ce7c733822
+      # `export`: model.pt -> model.onnx, checked with ONNX Runtime on the CPU
+      - onnx==1.24.0
+      - onnxscript==0.7.2
+      - onnxruntime==1.32.0
 variables:                 # set by `conda activate`: keeps packages of ROS and of ~/.local out
   PYTHONPATH: ""
   PYTHONNOUSERSITE: "1"

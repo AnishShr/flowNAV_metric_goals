@@ -249,7 +249,9 @@ def check(config, which, steps=20):
     print(f"glibc {platform.libc_ver()[1]}, torch {torch.__version__} for CUDA {torch.version.cuda}")
     urls = {"depth weights": config["model"]["depth_weights_url"],
             **{name: config["datasets"][name]["url"] for name in config["loader"]["datasets"]
-               if "url" in config["datasets"][name]}}
+               if "url" in config["datasets"][name]},
+            **{name: config["datasets"][name]["listing"].format(repo=repo) for name in config["loader"]["datasets"]
+               if "repos" in config["datasets"][name] for repo in config["datasets"][name]["repos"][:1]}}
     for name, url in urls.items():
         try:
             with urllib.request.urlopen(url, timeout=20) as response:

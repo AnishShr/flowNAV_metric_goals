@@ -1,12 +1,14 @@
 #!/bin/bash
-# Download, process, relabel and audit, one task per dataset. Stopped? Submit it again.
+# Download, process, relabel and audit, one task per dataset. Stopped? Submit it again: finished parts are skipped.
 # Start it from the repository folder: sbatch slurm/prepare.job
+# Only some datasets: sbatch --array=3 slurm/prepare.job (3 = tartan_drive). Datasets prepared before only need new
+# labels after a change under `labels`: slurm/relabel.job
 #SBATCH --job-name=flownav-prepare
 #SBATCH --partition=main
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=2-00:00:00
-#SBATCH --array=0-2
+#SBATCH --array=0-3
 #SBATCH --output=slurm/logs/%x_%A_%a.out
 
 module load miniconda3/25.5.1
@@ -14,5 +16,5 @@ source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate flownav_metric
 set -eo pipefail
 
-datasets=(recon go_stanford sacson)
+datasets=(recon go_stanford sacson tartan_drive)
 python metric_goals.py prepare "${datasets[$SLURM_ARRAY_TASK_ID]}" --config config.yaml slurm/rocket.yaml

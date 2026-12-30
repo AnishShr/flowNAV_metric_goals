@@ -3,7 +3,8 @@
 
   metric_goals.py prepare all       fetch, process, relabel and audit --save, for every dataset in loader.datasets
 
-  metric_goals.py fetch   recon     stream the first trajectories of the archive into raw/
+  metric_goals.py fetch   recon     stream the first trajectories of the archive into raw/ (tartan_drive: see
+                                    tartan_drive.py)
   metric_goals.py process recon     raw/ -> processed/<trajectory>/images.zip + traj_data.pkl
   metric_goals.py relabel recon     processed/ -> labels/<trajectory>.npz (the originals are never changed)
   metric_goals.py audit   recon     pose and label checks, printed and saved as a figure
@@ -15,6 +16,7 @@
   metric_goals.py train    unet     metric goal + FlowNav's U-Net; run it again to continue a stopped training
   metric_goals.py train    decoder  metric goal + LiMo-style waypoint decoder
   metric_goals.py evaluate all      straight line, unet and decoder on the same test frames
+  metric_goals.py export   all      model.pt -> model.onnx for the robot (deploy/), checked against PyTorch
 
   --config config.yaml slurm/rocket.yaml     the values in later files replace those in earlier ones
 """
@@ -57,7 +59,9 @@ class Dataset:
             raise SystemExit(f"{name} is not in the config; known: {', '.join(config['datasets'])}")
         root = Path(__file__).resolve().parent / Path(config["root"]).expanduser()
         self.name, self.cfg = name, config["datasets"][name]
-        self.label_cfg = {**config["labels"], "min_goal_m": self.cfg["min_goal_m"],
+        unit = self.cfg["metric_waypoint_spacing"] * config["labels"]["waypoint_spacing"]   # metres per waypoint
+        low, high = config["labels"]["goal_waypoints"]     # the same range for every dataset, as the model sees it
+        self.label_cfg = {**config["labels"], "min_goal_m": round(low * unit, 6), "max_goal_m": round(high * unit, 6),
                           "end_slack": self.cfg["end_slack"]}
         self.raw, self.processed, self.labels, self.figures = (
             root / kind / name for kind in ("raw", "processed", "labels", "figures"))
@@ -179,6 +183,9 @@ def fetch(ds, config, args):
         return fetch_zip(ds, args)
     if ds.cfg["format"] == "sacson_bags":
         return fetch_sacson(ds, args)
+    if ds.cfg["format"] == "tartan_drive_bags":
+        import tartan_drive
+        return tartan_drive.fetch(ds, args)
     if ds.cfg["format"] != "recon_hdf5":
         unsupported(ds, "fetch")
     wanted = ds.cfg["num_trajectories"]
@@ -370,6 +377,9 @@ def process(ds, config, args):
         return process_zip(ds)
     if ds.cfg["format"] == "sacson_bags":
         return process_sacson(ds)
+    if ds.cfg["format"] == "tartan_drive_bags":
+        import tartan_drive
+        return tartan_drive.process(ds)
     if ds.cfg["format"] != "recon_hdf5":
         unsupported(ds, "process")
     import h5py
@@ -439,9 +449,9 @@ def load_config(paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["prepare", "fetch", "process", "relabel", "audit", "view", "check",
-                                            "loader", "train", "evaluate"])
+                                            "loader", "train", "evaluate", "export"])
     parser.add_argument("target", help="a dataset of the config, or all: those in loader.datasets. "
-                                       "For train: unet or decoder; for check: those or all")
+                                       "For train: unet or decoder; for check and export: those or all")
     parser.add_argument("--config", type=Path, nargs="+", default=[Path(__file__).with_name("config.yaml")],
                         help="one or more files; values in later ones replace earlier ones")
     parser.add_argument("--dry-run", action="store_true", help="fetch: only print what would be downloaded")
@@ -462,6 +472,11 @@ def main():
     if args.command == "evaluate":
         import evaluate
         return evaluate.evaluate(config, args.target)
+    if args.command == "export":
+        import export
+        if args.target not in (*export.GENERATORS, "all"):
+            raise SystemExit(f"export one of: {', '.join(export.GENERATORS)}, all")
+        return export.export(config, args.target)
     names = config["loader"]["datasets"] if args.target == "all" else [args.target]
     steps = ["fetch", "process", "relabel", "audit"] if args.command == "prepare" else [args.command]
     if args.command == "prepare":

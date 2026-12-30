@@ -1,0 +1,23 @@
+# conda env create -f deploy/environment.yml
+# Runs the exported models (model.onnx) on the robot's computer: no PyTorch, and no ROS for `replay`.
+# Needs only the NVIDIA driver, 525 or newer: CUDA 12, cuDNN and TensorRT come as pip packages.
+name: flownav_deploy
+channels: [conda-forge, nodefaults]     # nodefaults: nothing from Anaconda's own channels
+dependencies:
+  - python=3.12
+  - pip
+  - ffmpeg=9                           # writes the replay video
+  - pip:
+      - --extra-index-url https://pypi.nvidia.com    # TensorRT's libraries
+      - numpy==2.5.5
+      - pyyaml==6.0.5
+      - matplotlib==3.11.2
+      - pillow==13.0.0
+      - tqdm==4.70.2
+      - rosbags==0.11.11
+      # 1.25 is the last ONNX Runtime built for CUDA 12; 1.26 and later need CUDA 13, so driver 580 or newer
+      - onnxruntime-gpu[cuda,cudnn]==1.25.1
+      - tensorrt-cu12==10.16.1.11      # ONNX Runtime 1.25 uses TensorRT 10
+variables:                 # set by `conda activate`: keeps packages of ROS and of ~/.local out
+  PYTHONPATH: ""
+  PYTHONNOUSERSITE: "1"
