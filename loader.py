@@ -20,6 +20,7 @@ import torchvision.transforms.functional as TF
 from PIL import Image
 from torch.utils.data import ConcatDataset, DataLoader, Dataset as TorchDataset
 
+import labels as L
 from metric_goals import Dataset
 
 
@@ -48,7 +49,7 @@ class MetricGoalDataset(TorchDataset):
         self.scale = self.ds.cfg["metric_waypoint_spacing"] * self.spacing
         self.names = [traj for traj in self.ds.labeled()
                       if in_test(self.ds, traj, config["loader"]) == (split == "test")]
-        rows = {key: [] for key in ("t", "k", "goal", "waypoints")}
+        rows = {key: [] for key in ("t", "goal_t", "k", "goal", "waypoints")}
         owner, first, count, total = [], [], [], 0
         for n, traj in enumerate(self.names):
             lab = self.ds.load_labels(traj)
@@ -76,6 +77,13 @@ class MetricGoalDataset(TorchDataset):
             # FlowNav's preprocessing: centre crop to 4:3, then resize
             size = (h, int(h * 4 / 3)) if w > h else (int(w * 3 / 4), w)
             return TF.to_tensor(TF.center_crop(image.convert("RGB"), size).resize(self.image_size))
+
+    def route(self, i):
+        """The recorded path from item i's frame to its test goal: robot frame, same unit as `path`."""
+        row = int(self.first[i])
+        t, goal_t = int(self.rows["t"][row]), int(self.rows["goal_t"][row])
+        position, yaw = self.ds.poses(self.names[self.owner[i]])
+        return L.to_local(position[t:goal_t + 1], position[t], yaw[t]) / self.scale
 
     def __getitem__(self, i):
         row = int(self.first[i])

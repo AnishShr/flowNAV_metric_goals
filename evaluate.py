@@ -13,12 +13,13 @@ import time
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from figures import GOAL, INK, MODELS, PATH, _axes, _square
+from figures import GOAL, INK, MODELS, MUTED, PATH, _axes, _limits, _square
 from loader import MetricGoalDataset, recording
 from models import GENERATORS
 from train import autocast, comparable, device, folder, load_model, spread, to_device
@@ -75,37 +76,63 @@ def latency(model, frames, size, paths, config, dev):
     return 1000 * float(np.median(times[10:]))
 
 
-def draw(path, image, goal, driven, outputs, scale, title):
-    fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4.6), layout="constrained")
-    left.imshow(image)
-    left.axis("off")
-    left.set_title(title, fontsize=9, color=INK)
-
+def draw(path, image, goal, driven, route, outputs, scale, title):
+    """Camera image and a close-up of the paths. When the expert drove out of the close-up on its way to the goal,
+    a third panel shows its whole path there."""
     def up(points):
         points = np.atleast_2d(points) * scale
         return np.stack([-points[..., 1], points[..., 0]], axis=-1)
 
-    seen = [np.zeros((1, 2)), up(driven)]
-    for name, paths in outputs.items():
-        for n, one in enumerate(paths):
-            line = np.vstack([[[0, 0]], up(one)])
-            right.plot(*line.T, color=MODELS[name], lw=1.6, alpha=0.7, label=name if n == 0 else None)
-            seen.append(line)
-    right.plot(*np.vstack([[[0, 0]], up(driven)]).T, "o-", color=INK, lw=2, ms=4, label="driven")
-    direction = up(goal)[0]
-    seen = np.vstack(seen)
+    lines = {name: [np.vstack([[[0, 0]], up(one)]) for one in paths] for name, paths in outputs.items()}
+    waypoints, whole, star = np.vstack([[[0, 0]], up(driven)]), up(route), up(goal)[0]
+    seen = np.vstack([waypoints, *[line for group in lines.values() for line in group]])
     reach = 1.15 * np.linalg.norm(seen, axis=1).max()
-    distance = np.linalg.norm(direction)
-    if distance > reach:                                   # a far goal would shrink the paths to nothing
-        direction = direction / distance * reach
-        right.plot(*np.vstack([[0, 0], direction]).T, "--", color=GOAL, lw=1.5, label=f"to the goal, {distance:.1f} m")
+    distance = np.linalg.norm(star)
+    direction = star if distance <= reach else star / distance * reach     # a far goal would shrink the paths
+    (x0, x1), (y0, y1) = _limits(np.vstack([seen, direction]), 1.15)
+    outside = bool(((whole[:, 0] < x0) | (whole[:, 0] > x1) | (whole[:, 1] < y0) | (whole[:, 1] > y1)).any())
+    length = np.linalg.norm(np.diff(whole, axis=0), axis=1).sum()
+
+    fig, axes = plt.subplots(1, 3 if outside else 2, figsize=(14.5 if outside else 10, 4.6), layout="constrained")
+    axes[0].imshow(image)
+    axes[0].axis("off")
+    axes[0].set_title(title, fontsize=9, color=INK)
+
+    def paths(ax):
+        for name, group in lines.items():
+            for n, line in enumerate(group):
+                ax.plot(*line.T, color=MODELS[name], lw=1.6, alpha=0.7, label=name if n == 0 else None)
+        ax.plot(*waypoints.T, "o-", color=INK, lw=2, ms=4, label="expert: 8 target waypoints")
+        if len(whole) > len(waypoints):                    # else it lies under the target waypoints
+            ax.plot(*whole.T, color=PATH, lw=1.5, zorder=1.5, label=f"expert: path on to the goal, {length:.1f} m")
+        ax.plot(0, 0, "^", color=INK, ms=9, zorder=4, label="robot, facing up")
+        _axes(ax, "Left  ←  y (m)  →  right", "Forward x (m)")
+        ax.xaxis.set_major_formatter(lambda value, _: f"{-value + 0.0:g}")
+
+    close = axes[1]
+    paths(close)
+    if distance > reach:
+        close.plot(*np.vstack([[0, 0], direction]).T, "--", color=GOAL, lw=1.5, label=f"to the goal, {distance:.1f} m")
     else:
-        right.plot(*direction, "*", color=GOAL, ms=15, mec="white", label=f"goal, {distance:.1f} m")
-    right.plot(0, 0, "^", color=PATH, ms=9, label="robot, facing up")
-    _axes(right, "Left  ←  y (m)  →  right", "Forward x (m)")
-    _square(right, np.vstack([seen, direction]), 1.15)
-    right.xaxis.set_major_formatter(lambda value, _: f"{-value + 0.0:g}")
-    right.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.02, 1), frameon=False)
+        close.plot(*star, "*", color=GOAL, ms=15, mec="white", zorder=5, label=f"goal, {distance:.1f} m")
+    close.set_xlim(x0, x1)
+    close.set_ylim(y0, y1)
+    close.set_aspect("equal")
+    if outside:
+        far = axes[2]
+        close.set_title("Close-up", fontsize=9, color=INK)
+        far.set_title("Whole path to the goal", fontsize=9, color=INK)
+        paths(far)
+        far.plot(*np.vstack([[0, 0], star]).T, "--", color=GOAL, lw=1.2)
+        far.plot(*star, "*", color=GOAL, ms=15, mec="white", zorder=5, label=f"goal, {distance:.1f} m")
+        far.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ls=":", lw=1, ec=MUTED, label="close-up"))
+        _square(far, np.vstack([whole, seen, [star], [[x0, y0], [x1, y1]]]), 1.1)
+    handles = {}
+    for ax in axes[1:]:
+        for handle, label in zip(*ax.get_legend_handles_labels()):
+            handles.setdefault(label, handle)
+    axes[-1].legend(handles.values(), handles.keys(), fontsize=8, loc="upper left", bbox_to_anchor=(1.02, 1),
+                    frameon=False)
     fig.savefig(path, dpi=110)
     plt.close(fig)
 
@@ -160,7 +187,8 @@ def evaluate(config, which):
                 row, k = indices[i], i - position
                 title = f"{name}: {dataset.names[dataset.owner[row]]}, frame {dataset.rows['t'][dataset.first[row]]}"
                 draw(out / f"{name}_{i:05d}.png", images[k, -3:].permute(1, 2, 0).cpu().numpy(), goal[k].cpu().numpy(),
-                     path[k].cpu().numpy(), {m: results[m][k].cpu().numpy() for m in models}, dataset.scale, title)
+                     path[k].cpu().numpy(), dataset.route(row), {m: results[m][k].cpu().numpy() for m in models},
+                     dataset.scale, title)
             position += len(goal)
         values, turning = {k: np.concatenate(v) for k, v in values.items()}, np.concatenate(turning)
         for part, keep in (("all", np.ones(len(turning), bool)), ("turning", turning)):

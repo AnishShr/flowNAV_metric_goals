@@ -146,7 +146,9 @@ Rocket's V100 GPUs (`tesla`) do not work: too little memory, and this PyTorch bu
 
 Both models and a straight line to the goal answer for the same held-out frames. It prints a table per dataset, for all
 frames and for the *turning* ones, where the driver did not head straight for the goal, and saves `results.csv` and
-figures in `results/<run>/comparison/`.
+figures in `results/<run>/comparison/`. Each figure shows the camera image, the 8 drawn paths of both models, the
+expert's 8 target waypoints, and the expert's recorded path on to the goal. When that path leaves the close-up, a third
+panel shows it whole: it tells why a far goal often points somewhere else than where the expert drove first.
 
 | Column | Meaning |
 |---|---|

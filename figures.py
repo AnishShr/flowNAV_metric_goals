@@ -26,12 +26,18 @@ def _axes(ax, xlabel, ylabel):
     ax.tick_params(colors=MUTED, labelsize=8)
 
 
-def _square(ax, points, margin):
-    """Equal scale, with every point inside."""
+def _limits(points, margin):
+    """x and y limits of equal length, with every point inside."""
     low, high = points.min(axis=0), points.max(axis=0)
     centre, half = (low + high) / 2, max((high - low).max() / 2, 0.5) * margin
-    ax.set_xlim(centre[0] - half, centre[0] + half)
-    ax.set_ylim(centre[1] - half, centre[1] + half)
+    return (centre[0] - half, centre[0] + half), (centre[1] - half, centre[1] + half)
+
+
+def _square(ax, points, margin):
+    """Equal scale, with every point inside."""
+    xlim, ylim = _limits(points, margin)
+    ax.set_xlim(*xlim)
+    ax.set_ylim(*ylim)
     ax.set_aspect("equal")
 
 
