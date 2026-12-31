@@ -126,6 +126,16 @@ Later, with a dataset added and the labels changed (here: TartanDrive, and goals
     sbatch --dependency=afterok:<id of relabel> --array=1 slurm/train.job    # the decoder only
     sbatch --dependency=afterok:<id of the training job> slurm/evaluate.job
 
+With only the labels changed (here: goals of 4-40 waypoints, `rocket_goals_1_10`), and a new `run` in
+`slurm/rocket.yaml`, the three jobs can be chained in one go:
+
+    git pull
+    relabel=$(sbatch --parsable slurm/relabel.job)
+    train=$(sbatch --parsable --dependency=afterok:$relabel --array=1 slurm/train.job)    # the decoder only
+    sbatch --dependency=afterok:$train slurm/evaluate.job
+
+`relabel` replaces the labels in `data/labels/`: a model trained on other labels can no longer be evaluated there.
+
 - **Watch:** `squeue -u $USER` lists your jobs. `tail -f slurm/logs/<log file>` shows the progress bar with the time left
   (`elapsed<left`); for training it covers all epochs. Ctrl+C stops only the watching, not the job.
 - **Mail when a job ends:** `sbatch --mail-type=END,FAIL --mail-user=<address> slurm/train.job`
@@ -215,10 +225,11 @@ before. It writes `deploy/output/<bag>/`:
 | `summary.md` | where each model ran, its speed, ATE and direction, how often it had the path ending closest to the goal, and the settings |
 
 - **Near a sub-goal:** the 8 waypoints reach about 2 m. The model learned to stop at a goal nearer than that, so its
-  paths shorten as the robot closes in on a sub-goal, and grow again when the next one takes its place. Goals are
-  8-40 waypoints in training (`goal_waypoints`), 2-10 m on the Jackal (`rocket_seed0` was trained on 1-20 m): with
-  such a model, switch sub-goals before they come closer than 2 m (`reach_m`), and stop at the end of the route by
-  the odometry.
+  paths shorten as the robot closes in on a sub-goal, and grow again when the next one takes its place. A model must
+  have seen goals as near as the sub-goals come (`reach_m`, 1 m): goals are 4-40 waypoints in training
+  (`goal_waypoints`), 1-10 m on the Jackal. `rocket_goals_2_10` (8-40 waypoints) never saw a goal under 2 m: with
+  `reach_m: 0.5` its paths turned back under 1 m; switch at 2 m with it. `rocket_seed0` was trained on 1-20 m. Stop
+  at the end of the route by the odometry.
 - **Frame rate:** the model was trained on frames ~0.25 m apart (RECON: ~4 frames/s at ~0.9 m/s). Driving faster wants
   more frames per second (`frame_rate_hz`). ATE (the mean distance between a path's waypoints and the robot's positions
   at the same times) is matched in time, so driving faster also adds to it.
@@ -241,12 +252,12 @@ before. It writes `deploy/output/<bag>/`:
 
 ## The datasets
 
-| | Waypoint spacing | Goals (8-40 waypoints) | Notes |
+| | Waypoint spacing | Goals (4-40 waypoints) | Notes |
 |---|---|---|---|
-| [RECON](https://sites.google.com/view/recon-robot/dataset) | 0.25 m | 2-10 m | outdoor, Jackal, fisheye camera |
-| [GoStanford](https://github.com/robodhruv/visualnav-transformer#data-wrangling) (NoMaD's version) | 0.12 m | 0.96-4.8 m | indoor |
-| [SACSoN / HuRoN](https://sites.google.com/view/sacson-review/huron-dataset) | 0.255 m | 2.04-10.2 m | indoor, among people |
-| [TartanDrive 1.0](https://github.com/castacks/tartan_drive) ([copy on HuggingFace](https://huggingface.co/datasets/franciszzj/TartanDrive_0)) | 0.72 m | 5.76-28.8 m | off-road, ATV, 2021 |
+| [RECON](https://sites.google.com/view/recon-robot/dataset) | 0.25 m | 1-10 m | outdoor, Jackal, fisheye camera |
+| [GoStanford](https://github.com/robodhruv/visualnav-transformer#data-wrangling) (NoMaD's version) | 0.12 m | 0.48-4.8 m | indoor |
+| [SACSoN / HuRoN](https://sites.google.com/view/sacson-review/huron-dataset) | 0.255 m | 1.02-10.2 m | indoor, among people |
+| [TartanDrive 1.0](https://github.com/castacks/tartan_drive) ([copy on HuggingFace](https://huggingface.co/datasets/franciszzj/TartanDrive_0)) | 0.72 m | 2.88-28.8 m | off-road, ATV, 2021 |
 
 FlowNav also trains on SCAND, not supported here (its download did not work). TartanDrive 2.0 is not either: its
 server (AirLab, CMU) does not answer, from Rocket either, and the only copy found, a LeRobot export on HuggingFace, stores positions rounded
@@ -258,6 +269,7 @@ to 0.5 m.
   kept, about 1 in 6. That is about 110 GB in all, about 5 h with 8 bags at a time on a laptop. The images are shrunk to
   512 x 272. A pose is interpolated for every image, at most 7 cm off. Changing `metric_waypoint_spacing`,
   `max_pose_gap_s` or `yaw_offset_deg` of `tartan_drive` means fetching again (the goal range does not: `relabel`).
+  Bags in `skip_bags` are never fetched or processed: one there failed on Rocket (HTTP 504), so 614 are used.
 - **TartanDrive's frames are kept by distance,** one every 0.72 m driven, because it drives at 0 to 8 m/s: by time,
   their spacing would vary as much. The odometry's yaw points 90 deg to the right of the direction of travel and is
   turned back (as in NoMaD). Its positions come from GPS/INS without RTK (about 0.5 m absolute, smooth from frame to

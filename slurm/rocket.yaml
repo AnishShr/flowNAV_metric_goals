@@ -1,7 +1,8 @@
 # What differs from config.yaml on the Rocket cluster: the full data, and more CPUs.
 labels: {goals_per_frame: 5}
 loader: {num_workers: 14}              # the training job has 16 CPUs
-train: {run: rocket_goals_2_10}        # change it for every new experiment (rocket_seed0: goals 1-20 m)
+train: {run: rocket_goals_1_10}        # change it for every new experiment (rocket_seed0: goals 1-20 m;
+                                       # rocket_goals_2_10: goal_waypoints [8, 40]; this one: [4, 40], see config.yaml)
 datasets:
   sacson: {bags_per_folder: -1}        # recon is complete already in config.yaml
-  tartan_drive: {num_bags: -1}         # all 615 bags: about 110 GB read of 2.7 TB, about 5 h
+  tartan_drive: {num_bags: -1}         # all 615 bags but skip_bags (config.yaml): about 110 GB read of 2.7 TB, about 5 h

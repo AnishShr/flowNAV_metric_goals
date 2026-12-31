@@ -22,8 +22,9 @@ policy:
 
 route:                           # the recorded drive, followed sub-goal by sub-goal
   subgoal_spacing_m: 4.0         # one sub-goal every this many metres along it
-  reach_m: 0.5                   # the goal stays until the robot is this close, then it is the next sub-goal. Under
-                                 # ~2 m (the 8 waypoints) the model learned to stop at the goal, so its paths shorten
+  reach_m: 1.0                   # the goal stays until the robot is this close, then it is the next sub-goal. Under
+                                 # ~2 m (the 8 waypoints) the model learned to stop at the goal, so its paths shorten;
+                                 # 0.5 let them fan out before the switch (user, 2026-12-31)
 
 check:                           # `check`: speed, and difference from the CPU
   runs: 50

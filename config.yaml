@@ -5,11 +5,12 @@ labels:
   context_size: 3          # past frames the model sees (FlowNav: 3), so t starts at 3 * waypoint_spacing
   len_traj_pred: 8         # future waypoints per sample (FlowNav: 8)
   waypoint_spacing: 1      # frames between waypoints (FlowNav: 1)
-  goal_waypoints: [8, 40]  # goal distance, straight line from the robot, sampled log-uniformly in this range, in
-                           # waypoints: x metric_waypoint_spacing gives metres (recon: 2-10 m, go_stanford: 0.96-4.8 m).
+  goal_waypoints: [4, 40]  # goal distance, straight line from the robot, sampled log-uniformly in this range, in
+                           # waypoints: x metric_waypoint_spacing gives metres (recon: 1-10 m, go_stanford: 0.48-4.8 m).
                            # The same for every dataset because the model sees goals in waypoints. On the Jackal
-                           # (0.25 m): sub-goals 2-10 m ahead. Almost no goal is inside the 8 waypoints, so almost
-                           # none teaches stopping: the robot stops at the end of its route by the odometry
+                           # (0.25 m): sub-goals 1-10 m ahead, so it can switch at 1 m (deploy reach_m). About 30 %
+                           # of goals are inside the 8 waypoints. [8, 40] (rocket_goals_2_10) had none under 2 m:
+                           # its paths turned back at goals under 1 m in the replay
   goals_per_frame: 1       # goals drawn for each frame; the training loader picks one of them at random each time
   jump_factor: 5.0         # a step longer than this many median steps is a pose jump; samples never cross it
   seed: 0
@@ -107,6 +108,8 @@ datasets:
     listing: https://huggingface.co/api/datasets/{repo}/tree/main?recursive=true
     file_url: https://huggingface.co/datasets/{repo}/resolve/main/{path}
     num_bags: 10                # here: the first 10 (about 2 GB read); -1: all 615 (slurm/rocket.yaml)
+    skip_bags:                  # never fetched or processed, as <folder>/<bag> in the repository
+      - 20210903_heightmaps_4/20210903_105.bag   # HTTP 504 on Rocket, 2026-12-31: rocket_goals_2_10 trained without it
     parallel: 8                 # bags read at the same time
     scan_bytes: 24576           # pass 1 reads this much at the start of an image chunk: its odometry and the image's
                                 # stamp lie in the first 18 kB at most (one bag measured); more is read when needed

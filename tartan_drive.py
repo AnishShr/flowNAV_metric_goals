@@ -256,7 +256,11 @@ def shrink(msg, cfg):
 
 
 def fetch(ds, args):
-    bags = bag_list(ds.cfg)
+    listed = bag_list(ds.cfg)
+    bags = [bag for bag in listed if bag[1] not in ds.cfg["skip_bags"]]
+    for bag in listed:
+        if bag[1] in ds.cfg["skip_bags"]:
+            print(f"  left out (skip_bags): {bag[1]}")
     if ds.cfg["num_bags"] >= 0:
         bags = bags[:ds.cfg["num_bags"]]
     jobs = [(ds.cfg, repo, path, ds.raw / path.replace(".bag", ".zip")) for repo, path, _ in bags]
@@ -330,7 +334,7 @@ def process_bag(job):
 
 
 def process(ds):
-    bags = sorted(ds.raw.glob("*/*.zip"))
+    bags = sorted(p for p in ds.raw.glob("*/*.zip") if f"{p.parent.name}/{p.stem}.bag" not in ds.cfg["skip_bags"])
     if not bags:
         raise SystemExit(f"no bags in {ds.raw}: run `fetch {ds.name}` first")
     done = ds.processed / ".bags"                          # one empty file per finished bag
